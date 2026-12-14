@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run the end-to-end tests against the installed module.
+set -e
+exec python3 tests/e2e.py --module /usr/lib/nginx/modules/ngx_http_coleice_module.so

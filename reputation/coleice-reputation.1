@@ -1,0 +1,33 @@
+.TH COLEICE-REPUTATION 1 "2026" "coleice" "User Commands"
+.SH NAME
+coleice-reputation \- compile and query Coleice IP reputation databases
+.SH SYNOPSIS
+.B coleice-reputation compile
+.B \-\-out
+.I FILE
+.RB [ \-\-asn
+.IR TSV ]
+.RB [ \-\-ranges
+.IR FLAG = FILE ]...
+.RB [ \-\-asn\-flags
+.IR FLAG = FILE ]...
+.br
+.B coleice-reputation lookup
+.I FILE ADDRESS...
+.SH DESCRIPTION
+.B compile
+merges an IP-to-ASN table (iptoasn.com TSV), lists of addresses or CIDRs
+in any text format (plain, CSV, JSON) and ASN lists into one database for
+the nginx directive
+.BR coleice_reputation .
+The output is written atomically. Unreadable inputs are skipped with a
+warning.
+.PP
+.B lookup
+prints the ASN, flags and score the database gives each address.
+.PP
+.I FLAG
+is one of
+.BR cloud ", " hosting ", " tor ", " drop ", " search " or " ai .
+.SH SEE ALSO
+.BR coleice-reputation-update (8)

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+# Create a random signing secret on first install. nginx reads it as root
+# when loading its configuration, so nobody else needs access.
+if [ "$1" = "configure" ] && [ ! -e /etc/coleice/secret ]; then
+    mkdir -p /etc/coleice
+    chmod 0755 /etc/coleice
+    (umask 077 && head -c 48 /dev/urandom | base64 > /etc/coleice/secret)
+fi
+
+#DEBHELPER#
+
+exit 0

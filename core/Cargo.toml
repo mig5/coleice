@@ -1,0 +1,24 @@
+[package]
+name = "coleice"
+version = "0.1.0"
+edition = "2021"
+# Debian 12 ships rustc 1.63; every supported distro must build with its own toolchain.
+rust-version = "1.63"
+license = "AGPL-3.0-or-later"
+description = "Core of the Coleice nginx browser challenge module"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "coleice"
+crate-type = ["staticlib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+hmac = "0.12"
+scrypt = { version = "0.11", default-features = false }
+sha2 = "0.10"
+
+[build-dependencies]
+sha2 = "0.10"

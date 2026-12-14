@@ -1,0 +1,87 @@
+#!/bin/bash
+# Download the feeds listed in /etc/coleice/reputation.conf and compile them
+# into /var/lib/coleice/reputation.db. A feed that fails to download keeps
+# its previous copy, so one unavailable source never empties the database.
+#
+# Being a good citizen towards the (mostly volunteer-run) sources:
+#  - each feed is fetched at most once per COLEICE_MIN_INTERVAL seconds
+#    (default 3600; Spamhaus and Tor ask for no more than hourly), however
+#    often this script runs;
+#  - requests are conditional (If-Modified-Since, and If-None-Match where the
+#    server gives an ETag), so an unchanged feed costs a 304, not a download.
+set -euo pipefail
+
+CONF="${COLEICE_REPUTATION_CONF:-/etc/coleice/reputation.conf}"
+STATE="${COLEICE_STATE_DIR:-/var/lib/coleice}"
+COMPILER="${COLEICE_REPUTATION_BIN:-/usr/bin/coleice-reputation}"
+FEEDS="$STATE/feeds"
+UA="coleice-reputation/0.1 (+https://git.mig5.net/mig5/coleice)"
+MIN_INTERVAL="${COLEICE_MIN_INTERVAL:-3600}"
+NOW="$(date +%s)"
+
+umask 022
+mkdir -p "$FEEDS"
+
+args=()
+sources="# Feeds compiled into reputation.db on $(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Includes Spamhaus DROP data, (c) The Spamhaus Project, https://www.spamhaus.org/"
+
+while read -r kind url _; do
+  case "$kind" in ''|'#'*) continue ;; esac
+  file="$FEEDS/$(printf '%s' "$url" | sha256sum | cut -c1-16)"
+
+  case "$url" in
+    file://*)
+      if ! cp -- "${url#file://}" "$file.new"; then
+        echo "warning: cannot read $url" >&2
+      fi ;;
+    https://*)
+      last=0
+      [ -f "$file.fetched" ] && last="$(cat -- "$file.fetched" 2>/dev/null || echo 0)"
+      if [ -s "$file" ] && [ $((NOW - last)) -lt "$MIN_INTERVAL" ]; then
+        :  # fetched recently: reuse the copy we have
+      else
+        cond=()
+        if [ -s "$file" ]; then
+          cond+=(-z "$file")
+          [ -f "$file.etag" ] && cond+=(--etag-compare "$file.etag")
+        fi
+        if curl -fsSL --max-time 300 --retry 2 -A "$UA" -R "${cond[@]}" \
+             --etag-save "$file.etag.new" -o "$file.new" -- "$url"; then
+          printf '%s\n' "$NOW" > "$file.fetched"
+          # A 304 leaves no new body and an empty ETag file: keep the old one.
+          [ -s "$file.etag.new" ] && mv -- "$file.etag.new" "$file.etag"
+        else
+          echo "warning: download failed, keeping previous copy: $url" >&2
+          rm -f -- "$file.new"
+        fi
+        rm -f -- "$file.etag.new"
+      fi ;;
+    *)
+      echo "warning: ignoring $url (only https:// and file:// are allowed)" >&2
+      continue ;;
+  esac
+
+  if [ -s "$file.new" ]; then
+    case "$url" in
+      *.gz) gzip -dc -- "$file.new" > "$file.tmp" && touch -r "$file.new" -- "$file.tmp" \
+              && mv -- "$file.tmp" "$file" ;;
+      *) mv -- "$file.new" "$file" ;;
+    esac
+  fi
+  rm -f -- "$file.new" "$file.tmp"
+  [ -s "$file" ] || continue
+
+  case "$kind" in
+    asn) args+=(--asn "$file") ;;
+    cloud|tor|drop|search|ai) args+=(--ranges "$kind=$file") ;;
+    drop-asn) args+=(--asn-flags "drop=$file") ;;
+    hosting-asn) args+=(--asn-flags "hosting=$file") ;;
+    *) echo "warning: unknown feed kind $kind" >&2; continue ;;
+  esac
+  sources+=$'\n'"$kind $url"
+done < "$CONF"
+
+"$COMPILER" compile --out "$STATE/reputation.db" "${args[@]}"
+chmod 0644 "$STATE/reputation.db"
+printf '%s\n' "$sources" > "$STATE/SOURCES"

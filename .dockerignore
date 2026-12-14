@@ -1,0 +1,13 @@
+.git
+target
+tmp
+build
+vendor
+obj-*
+debian/cargo_home
+debian/*.debhelper
+debian/.debhelper
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/libnginx-mod-http-coleice

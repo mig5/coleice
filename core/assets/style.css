@@ -1,0 +1,118 @@
+/*! Coleice | AGPL-3.0-or-later */
+:root {
+  --bg: #3c3f44;
+  --fg: #fff;
+  --muted: rgba(255, 255, 255, .64);
+  --faint: rgba(255, 255, 255, .36);
+  --track: rgba(255, 255, 255, .14);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  text-align: center;
+  animation: appear .5s ease-out both;
+}
+
+.mark {
+  width: 60px;
+  height: 60px;
+  margin-bottom: 30px;
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.gate { transition: transform .45s cubic-bezier(.2, .8, .2, 1); }
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: .01em;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  margin: 0;
+  min-height: 1.5em;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.bar {
+  position: relative;
+  width: 120px;
+  height: 2px;
+  margin-top: 24px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--track);
+}
+
+.bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 40%;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--fg);
+  animation: slide 1.4s cubic-bezier(.45, 0, .55, 1) infinite;
+}
+
+footer {
+  padding: 20px 24px 24px;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+
+code { font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* Solved: the gate lifts and the bar fills before the page changes. */
+.coleice-done .gate { transform: translateY(-3px); }
+.coleice-done .bar::after { width: 100%; animation: none; }
+.coleice-failed .bar { visibility: hidden; }
+
+@media (scripting: none) {
+  .js { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  main { animation: none; }
+  .bar::after { animation-duration: 3s; }
+  .gate { transition: none; }
+}
+
+@keyframes slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

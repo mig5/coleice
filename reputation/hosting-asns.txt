@@ -1,0 +1,32 @@
+# Hosting, cloud and datacenter networks: traffic from these ASNs is mostly
+# servers, not people at home. Used for the "hosting" flag, which only adds
+# weight (VPN users and corporate gateways live here too).
+#
+# A deliberately short list of large, well-known networks. Add your own in a
+# separate file and list it in /etc/coleice/reputation.conf.
+# Public domain (CC0).
+AS16509   Amazon (AWS)
+AS14618   Amazon (AWS)
+AS396982  Google Cloud
+AS8075    Microsoft (Azure)
+AS31898   Oracle Cloud
+AS14061   DigitalOcean
+AS63949   Akamai Connected Cloud (Linode)
+AS20473   Vultr (Choopa)
+AS24940   Hetzner
+AS213230  Hetzner Cloud
+AS16276   OVHcloud
+AS12876   Scaleway
+AS51167   Contabo
+AS60781   Leaseweb Netherlands
+AS30633   Leaseweb USA
+AS45102   Alibaba Cloud
+AS37963   Alibaba Cloud (China)
+AS132203  Tencent Cloud
+AS36352   ColoCrossing
+AS9009    M247
+AS54290   Hostwinds
+AS53667   FranTech (BuyVM)
+AS197540  netcup
+AS47583   Hostinger
+AS8560    IONOS

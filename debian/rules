@@ -1,0 +1,38 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+# Crates come from vendor/ (see scripts/vendor.sh) when it exists, so the
+# build itself needs no network.
+export CARGO_HOME = $(CURDIR)/debian/cargo_home
+export COLEICE_RUST_LIB = $(CURDIR)/target/release/libcoleice.a
+CARGO_FLAGS = --release --locked $(if $(wildcard $(CURDIR)/vendor),--offline)
+
+# dh-sequence-nginx passes --buildsystem=nginx_mod to dh_auto_*, but not to
+# the explicit calls in the overrides below.
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build $(CARGO_FLAGS)
+	dh_auto_build --buildsystem=nginx_mod
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	cargo test $(CARGO_FLAGS)
+	dh_auto_test --buildsystem=nginx_mod
+	python3 tests/e2e.py --module "$$(ls -1 obj-*/ngx_http_coleice_module.so | head -n1)"
+	if command -v node >/dev/null 2>&1; then node tests/solver.test.js; fi
+endif
+
+# The updater timer ships disabled: fetching feeds is the admin's choice.
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start
+
+override_dh_auto_clean:
+	dh_auto_clean --buildsystem=nginx_mod
+	rm -rf target
+
+# dh_clean deletes *.orig files, which cargo vendor keeps and checksums.
+override_dh_clean:
+	dh_clean -XCargo.toml.orig

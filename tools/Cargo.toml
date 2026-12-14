@@ -1,0 +1,11 @@
+[package]
+name = "coleice-reputation"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.63"
+license = "AGPL-3.0-or-later"
+description = "Compile public IP reputation feeds for the Coleice nginx module"
+publish = false
+
+[dependencies]
+coleice = { path = "../core" }

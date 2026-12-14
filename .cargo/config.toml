@@ -1,0 +1,4 @@
+# Keep `cargo update` from picking dependencies newer than our rust-version
+# (Debian 12's rustc). Older cargo versions ignore this table with a warning.
+[resolver]
+incompatible-rust-versions = "fallback"

@@ -1,0 +1,19 @@
+# nginx module build configuration (used by ./configure --add-dynamic-module).
+#
+# The Rust core must be built first (cargo build --release); set
+# COLEICE_RUST_LIB to use a static library from somewhere else.
+
+ngx_addon_name=ngx_http_coleice_module
+
+COLEICE_RUST_LIB="${COLEICE_RUST_LIB:-$ngx_addon_dir/target/release/libcoleice.a}"
+
+ngx_module_type=HTTP
+ngx_module_name=ngx_http_coleice_module
+ngx_module_incs="$ngx_addon_dir/ngx"
+ngx_module_deps="$ngx_addon_dir/ngx/coleice.h"
+ngx_module_srcs="$ngx_addon_dir/ngx/ngx_http_coleice_module.c"
+# Export only what nginx looks up, so the Rust runtime inside the static
+# library can never clash with another module's symbols.
+ngx_module_libs="$COLEICE_RUST_LIB -lcrypto -lgcc_s -lutil -lrt -lpthread -lm -ldl -Wl,--version-script=$ngx_addon_dir/ngx/exports.map"
+
+. auto/module

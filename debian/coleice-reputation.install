@@ -1,0 +1,4 @@
+target/release/coleice-reputation usr/bin
+reputation/coleice-reputation-update usr/sbin
+reputation/hosting-asns.txt usr/share/coleice
+reputation/reputation.conf etc/coleice

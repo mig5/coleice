@@ -1,0 +1,24 @@
+.TH COLEICE-REPUTATION-UPDATE 8 "2026" "coleice" "System Administration"
+.SH NAME
+coleice-reputation-update \- download IP reputation feeds and rebuild the database
+.SH SYNOPSIS
+.B coleice-reputation-update
+.SH DESCRIPTION
+Downloads the feeds listed in
+.I /etc/coleice/reputation.conf
+into
+.I /var/lib/coleice/feeds
+and compiles them into
+.IR /var/lib/coleice/reputation.db ,
+which nginx re-reads without a reload. A feed that fails to download keeps
+its previous copy. Run by
+.BR coleice-reputation.timer ,
+which is installed disabled.
+.SH FILES
+.I /etc/coleice/reputation.conf
+.br
+.I /var/lib/coleice/reputation.db
+.br
+.I /var/lib/coleice/SOURCES
+.SH SEE ALSO
+.BR coleice-reputation (1)

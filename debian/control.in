@@ -1,0 +1,56 @@
+Source: coleice
+Section: httpd
+Priority: optional
+Maintainer: ${MAINT_NAME} <${MAINT_EMAIL}>
+Standards-Version: 4.7.2
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-nginx,
+ nginx-dev,
+ nginx,
+ cargo,
+ rustc,
+ libssl-dev,
+ python3 <!nocheck>,
+ openssl <!nocheck>,
+Rules-Requires-Root: no
+Homepage: ${HOMEPAGE}
+
+Package: libnginx-mod-http-coleice
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Suggests: coleice-reputation,
+Description: non-interactive browser challenge for nginx
+ Coleice stops most automated clients before they reach a site, without
+ asking visitors to solve puzzles. Protected locations answer clients
+ without a clearance cookie with a short, self-contained page that has the
+ browser solve a small proof-of-work and then sends it on its way.
+ .
+ Clearance cookies are signed with HMAC-SHA-256 and bound to the client's
+ network and user agent. Any nginx variable can raise the difficulty or
+ skip the check, so it combines with geo, map and allow lists.
+ .
+ The challenge page loads only same-origin resources and needs no inline
+ code, so it works under the site's own Content-Security-Policy.
+
+Package: coleice-reputation
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ ca-certificates,
+ curl,
+Recommends: libnginx-mod-http-coleice
+Description: IP reputation feeds for the Coleice nginx module
+ Downloads public, freely usable IP data and compiles it into a database
+ the Coleice nginx module reads: the origin network (ASN) of every address
+ from iptoasn.com, cloud provider ranges, hosting networks, Tor exits,
+ Spamhaus DROP, and the published ranges of search engine and AI crawlers.
+ .
+ nginx exposes the result as $coleice_asn, $coleice_rep and $coleice_score,
+ to weigh into the challenge difficulty. Reputation never blocks on its own.
+ .
+ The update timer is installed disabled: enable coleice-reputation.timer to
+ start fetching.
