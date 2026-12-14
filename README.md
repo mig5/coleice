@@ -41,10 +41,14 @@ The module never touches your application's responses. It only answers
 requests itself (the challenge page, its two static files and the verify
 endpoint) or lets them through.
 
-## Quick start
+## Install
 
 ```sh
-apt install libnginx-mod-http-coleice
+sudo mkdir -p /usr/share/keyrings
+curl -fsSL https://mig5.net/static/mig5.asc | sudo gpg --dearmor -o /usr/share/keyrings/mig5.gpg
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/mig5.gpg] https://apt.mig5.net $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/mig5.list
+sudo apt update
+sudo apt install libnginx-mod-http-coleice
 ```
 
 The package loads the module and creates a random secret in
