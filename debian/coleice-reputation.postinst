@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    # The updater's own unprivileged user. It owns /var/lib/coleice and
+    # nothing else; nginx reads the database it writes.
+    if ! getent passwd coleice >/dev/null; then
+        adduser --system --group --quiet --home /var/lib/coleice \
+            --no-create-home --gecos "Coleice reputation updater" coleice
+    fi
+
+    # Also takes over files left by earlier versions, which ran as root.
+    install -d -o coleice -g coleice -m 0755 /var/lib/coleice
+    chown -R coleice:coleice /var/lib/coleice
+fi
+
+#DEBHELPER#
+
+exit 0

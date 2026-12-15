@@ -14,7 +14,7 @@ SHELL ["/bin/bash","-o","pipefail","-c"]
 # nginx-dev pins the exact nginx this module is built for (its ABI), and the
 # distribution's own cargo/rustc build the Rust core.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      autopkgtest build-essential ca-certificates cargo curl debhelper devscripts \
+      adduser autopkgtest build-essential ca-certificates cargo curl debhelper devscripts \
       dpkg-dev fakeroot gettext-base libssl-dev lintian lsb-release \
       nginx nginx-dev openssl python3 rustc
 

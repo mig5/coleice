@@ -238,6 +238,11 @@ hour, however often the updater runs, and an unchanged list costs a quick
 downloaded, the previous copy is kept, so a source being down never empties
 your database.
 
+The downloads run as a separate user, `coleice`, which can write the
+database and nothing else. Not as root, and not as the web server's user:
+a fault in a download can't reach your system or your site, and a fault in
+your site can't tamper with the lists.
+
 The sources and their terms are listed in
 `/etc/coleice/reputation.conf`. Spamhaus asks that it be credited when its
 list is used in a product; the updater records that credit in

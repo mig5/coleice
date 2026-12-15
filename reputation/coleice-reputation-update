@@ -11,6 +11,17 @@
 #    server gives an ETag), so an unchanged feed costs a 304, not a download.
 set -euo pipefail
 
+# Never download as root. Run by hand as root, drop to the coleice user
+# (also keeps root-owned files out of the state directory, which the
+# systemd service could then no longer update).
+if [ "$(id -u)" = 0 ] && [ -z "${COLEICE_ALLOW_ROOT:-}" ]; then
+  if ! id coleice >/dev/null 2>&1; then
+    echo "coleice-reputation-update: the coleice user does not exist; refusing to run as root" >&2
+    exit 1
+  fi
+  exec setpriv --reuid=coleice --regid=coleice --clear-groups -- "$0" "$@"
+fi
+
 CONF="${COLEICE_REPUTATION_CONF:-/etc/coleice/reputation.conf}"
 STATE="${COLEICE_STATE_DIR:-/var/lib/coleice}"
 COMPILER="${COLEICE_REPUTATION_BIN:-/usr/bin/coleice-reputation}"

@@ -7,8 +7,19 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/sbin/coleice-reputation-update
+
+# Its own unprivileged user: not root, and not www-data, so neither a bug in
+# a download nor a compromised web application can reach the other. nginx
+# only needs to read the result (0644 in a 0755 directory).
+User=coleice
+Group=coleice
+UMask=0022
 StateDirectory=coleice
 StateDirectoryMode=0755
+
+# It downloads files and compiles them; it needs nothing else.
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -19,3 +30,13 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
