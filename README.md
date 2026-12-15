@@ -199,6 +199,14 @@ so an unchanged feed costs a `304 Not Modified`. Most feeds change daily or
 less often; fetching more often than every few hours gains nothing. `coleice-reputation lookup /var/lib/coleice/reputation.db
 192.0.2.1` shows what the database says about an address.
 
+The updater runs as its own unprivileged system user, `coleice`, created
+when the package is installed. It owns `/var/lib/coleice` and nothing else:
+it cannot change its configuration, and the web server can read the
+database but not write it. That matters because the database decides who
+counts as a verified crawler: if `www-data` could write it, a compromised web
+application could mark its own address as a search engine. Run by hand as
+root, the updater drops to `coleice` before downloading anything.
+
 Reputation only adds weight. Cloud and hosting networks also carry VPN
 users and company gateways; use it to raise difficulty, not to block.
 Search engine and AI crawlers are flagged separately (`search`, `ai`) so
@@ -335,6 +343,24 @@ python3 tests/browser.py        # headless Chromium passes the challenge
 ONLY=trixie ./scripts/package.sh
 ./scripts/publish.sh            # reprepro includedeb per codename
 ```
+
+### Releasing
+
+```sh
+scripts/release.sh 0.1.2                  # drafts notes from git log, opens $EDITOR
+scripts/release.sh 0.1.2 -m "Fix X" -m "Add Y" --build
+```
+
+This sets the version in both `Cargo.toml` files and `Cargo.lock`, adds the
+notes to `CHANGELOG.md` (from where they go into every package's Debian
+changelog), runs the tests, and with `--build` builds all packages. It never
+commits, tags or pushes: it prints the `git commit`, `git tag` and
+`publish.sh` commands to run once you have reviewed `git diff`. It refuses
+to run with uncommitted changes unless given `--allow-dirty`.
+
+`package.sh` and `publish.sh` work on the version in `core/Cargo.toml`, so
+builds of older versions left in `build/` are neither mistaken for the new
+one nor published again.
 
 Each package is built in a container of its target distribution against
 that distribution's `nginx-dev`, with that distribution's Rust toolchain.

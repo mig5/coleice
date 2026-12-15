@@ -1,7 +1,7 @@
 coleice (${PKG_VERSION}) ${DIST_CODENAME}; urgency=medium
 
-  * Coleice ${UPSTREAM_VERSION} for ${DIST_CODENAME}, built against nginx
-    ${NGINX_DEB_VERSION}.
+${CHANGES}
+  * Built for ${DIST_CODENAME} against nginx ${NGINX_DEB_VERSION}.
   * Build ID: ${BUILD_ID}.
 
  -- ${MAINT_NAME} <${MAINT_EMAIL}>  ${DATE_RFC2822}

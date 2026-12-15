@@ -25,9 +25,32 @@ NGINX_DEB_VERSION="$(dpkg-query -W -f='${Version}' nginx-dev)"
 BUILD_ID_DEB="$(printf '%s' "$BUILD_ID" | sed -E 's/[^A-Za-z0-9.+~]/./g')"
 PKG_VERSION="${PKG_VERSION:-${UPSTREAM_VERSION}-1+${DIST_CODENAME}.${BUILD_ID_DEB}}"
 
+# This version's notes from CHANGELOG.md, as Debian changelog bullets:
+# "- item" becomes "  * item", wrapped at 78 columns.
+CHANGES="$(awk -v ver="$UPSTREAM_VERSION" '
+  function flush() {
+    if (item == "") return
+    n = split(item, w, " "); line = "  *"
+    for (i = 1; i <= n; i++) {
+      if (length(line) + 1 + length(w[i]) > 78) { print line; line = "   " }
+      line = line " " w[i]
+    }
+    print line; item = ""
+  }
+  /^## / { if (inside) { flush(); exit } inside = ($2 == ver); next }
+  !inside { next }
+  /^- / { flush(); item = substr($0, 3); next }
+  /^[[:space:]]+[^[:space:]]/ { sub(/^[[:space:]]+/, ""); item = item " " $0; next }
+  END { flush() }
+' CHANGELOG.md)"
+if [[ -z "$CHANGES" ]]; then
+  echo "ERROR: CHANGELOG.md has no notes for ${UPSTREAM_VERSION}" >&2
+  exit 1
+fi
+
 export DIST_CODENAME MAINT_NAME MAINT_EMAIL HOMEPAGE DATE_RFC2822 BUILD_ID \
-  UPSTREAM_VERSION NGINX_DEB_VERSION PKG_VERSION
-VARS='${DIST_CODENAME} ${MAINT_NAME} ${MAINT_EMAIL} ${HOMEPAGE} ${DATE_RFC2822} ${BUILD_ID} ${UPSTREAM_VERSION} ${NGINX_DEB_VERSION} ${PKG_VERSION}'
+  UPSTREAM_VERSION NGINX_DEB_VERSION PKG_VERSION CHANGES
+VARS='${DIST_CODENAME} ${MAINT_NAME} ${MAINT_EMAIL} ${HOMEPAGE} ${DATE_RFC2822} ${BUILD_ID} ${UPSTREAM_VERSION} ${NGINX_DEB_VERSION} ${PKG_VERSION} ${CHANGES}'
 
 render() {
   envsubst "$VARS" < "$1" > "$2"

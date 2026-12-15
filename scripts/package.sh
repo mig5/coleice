@@ -28,6 +28,9 @@ EXTRA_BUILD_ARGS=${EXTRA_BUILD_ARGS:-}
 # Only build these codenames (space-separated), e.g. ONLY="trixie bookworm"
 ONLY="${ONLY:-}"
 
+# The version being built, from core/Cargo.toml.
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$(dirname "$0")/../core/Cargo.toml" | head -n1)"
+
 export DOCKER_BUILDKIT=1
 
 # Always run from scripts/ so relative paths work the same
@@ -39,6 +42,7 @@ CONTEXT=".."
 
 mkdir -p "$OUT_DIR"
 
+echo "==> Version: $VERSION"
 echo "==> Output directory: $OUT_DIR"
 echo "==> Dockerfile: $DOCKERFILE (context: $CONTEXT)"
 echo "==> Base matrix:"
@@ -59,8 +63,8 @@ for entry in "${BASE_MATRIX[@]}"; do
   echo "     Artifacts -> ${DEST_DIR}"
   mkdir -p "${DEST_DIR}"
 
-  if compgen -G "${DEST_DIR}/*.deb" >/dev/null; then
-    echo "${CODENAME} already built in ${DEST_DIR}"
+  if compgen -G "${DEST_DIR}/*_${VERSION}-*.deb" >/dev/null; then
+    echo "${VERSION} for ${CODENAME} already built in ${DEST_DIR}"
     continue
   fi
 
