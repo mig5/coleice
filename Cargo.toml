@@ -2,6 +2,11 @@
 members = ["core", "tools"]
 resolver = "2"
 
+# Never unwind across the C interface: with rustc older than 1.81 that is
+# undefined behaviour. (Tests ignore this and unwind as they need to.)
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 panic = "abort"
 lto = true

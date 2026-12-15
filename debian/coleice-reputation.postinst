@@ -9,9 +9,17 @@ if [ "$1" = "configure" ]; then
             --no-create-home --gecos "Coleice reputation updater" coleice
     fi
 
-    # Also takes over files left by earlier versions, which ran as root.
+    # Never hand the state (which decides who counts as a verified crawler)
+    # to an existing account that is not a system user.
+    uid="$(getent passwd coleice | cut -d: -f3)"
+    if [ "$uid" -ge 1000 ] 2>/dev/null || [ "$uid" = 0 ]; then
+        echo "coleice-reputation: the existing \"coleice\" account (uid $uid) is not a system user; refusing to use it" >&2
+        exit 1
+    fi
+
+    # Only the directory itself is handed over. Root never walks or changes
+    # anything inside it: the coleice user can rearrange its contents.
     install -d -o coleice -g coleice -m 0755 /var/lib/coleice
-    chown -R coleice:coleice /var/lib/coleice
 fi
 
 #DEBHELPER#

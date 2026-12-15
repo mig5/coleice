@@ -6,11 +6,12 @@ set -euo pipefail
 # Each distribution ships its own nginx (and nginx ABI), so each gets its own
 # build. Ubuntu 22.04 (jammy) is not listed: its nginx 1.18 predates the
 # nginx-dev package that third-party modules build against.
+# Pinned by digest; the image-digests workflow (.forgejo/) proposes updates.
 BASE_MATRIX=(
-  "debian:13|trixie"
-  "debian:12|bookworm"
-  "ubuntu:26.04|resolute"
-  "ubuntu:24.04|noble"
+  "debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2|trixie"
+  "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75|bookworm"
+  "ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd|resolute"
+  "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391|noble"
 )
 
 # Unique package rebuild identifier.
@@ -81,8 +82,10 @@ for entry in "${BASE_MATRIX[@]}"; do
   CID="$($DOCKER_BIN create "${TAG}" sh -c 'exit 0')"
   if ! $DOCKER_BIN cp "${CID}:/dist/." "${DEST_DIR}/"; then
     echo "!! No /dist found in image ${TAG}."
-  elif compgen -G "${DEST_DIR}/*.deb" >/dev/null; then
-    echo "==> Collected $(ls -1 "${DEST_DIR}"/*.deb | wc -l | tr -d ' ') .deb files"
+  elif compgen -G "${DEST_DIR}/*_${VERSION}-*.deb" >/dev/null; then
+    echo "==> Collected $(ls -1 "${DEST_DIR}"/*_"${VERSION}"-*.deb | wc -l | tr -d ' ') .deb files"
+    # Record exactly what this build produced; publish.sh takes only these.
+    (cd "${DEST_DIR}" && sha256sum -- *_"${VERSION}"-*.deb > "SHA256SUMS-${VERSION}")
   else
     echo "!! No .deb files found for ${TAG} after copy."
   fi

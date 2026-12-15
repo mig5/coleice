@@ -7,7 +7,8 @@ use crate::page::{self, Page, TemplateError};
 use crate::pow;
 use crate::probe::Probes;
 use crate::token::{
-    self, Challenge, Clearance, TokenError, CLEARANCE_ENCODED_LEN, CLEARANCE_ID_LEN, FLAG_PROBES_OK, NONCE_LEN,
+    self, Challenge, Clearance, TokenError, CLEARANCE_ENCODED_LEN, CLEARANCE_ID_LEN, COST_SHIFT, FLAG_MASK,
+    FLAG_PROBES_OK, NONCE_LEN,
 };
 use crate::{CHALLENGE_TTL, CLOCK_SKEW, MAX_DIFFICULTY, MAX_VERIFY_BODY};
 
@@ -16,7 +17,7 @@ pub fn clamp_cost(cost: u8) -> u8 {
     if cost == 0 {
         0
     } else {
-        cost.max(crate::MIN_COST).min(crate::MAX_COST)
+        cost.clamp(crate::MIN_COST, crate::MAX_COST)
     }
 }
 
@@ -29,6 +30,12 @@ pub struct ClearanceInfo {
     pub flags: u8,
     /// When it expires, in Unix seconds.
     pub expires_at: u64,
+    /// When it was issued, in Unix seconds.
+    pub issued_at: u64,
+    /// Difficulty of the challenge that was solved for it.
+    pub difficulty: u8,
+    /// Memory cost of the challenge that was solved for it.
+    pub cost: u8,
 }
 
 /// Check a clearance cookie value for this client at `now`.
@@ -40,7 +47,14 @@ pub fn clearance(keys: &KeySet, client: &Client<'_>, cookie: &[u8], now: u64) ->
     if !valid {
         return None;
     }
-    Some(ClearanceInfo { id: cl.id, flags: cl.flags, expires_at: cl.expires_at })
+    Some(ClearanceInfo {
+        id: cl.id,
+        flags: cl.flags & FLAG_MASK,
+        expires_at: cl.expires_at,
+        issued_at: cl.issued_at,
+        difficulty: cl.difficulty,
+        cost: cl.flags >> COST_SHIFT,
+    })
 }
 
 /// Whether a clearance cookie value is valid for this client at `now`.
@@ -162,7 +176,6 @@ impl Reason {
 struct Form<'a> {
     challenge: &'a [u8],
     nonce: u64,
-    answer: &'a [u8],
 }
 
 /// Longest probe answer accepted, in bytes.
@@ -223,7 +236,52 @@ fn parse_form(body: &[u8]) -> Option<(Form<'_>, Vec<u8>)> {
     if answer.len() > MAX_ANSWER {
         return None;
     }
-    Some((Form { challenge: c?, nonce: parse_nonce(n?)?, answer: &[] }, answer))
+    Some((Form { challenge: c?, nonce: parse_nonce(n?)? }, answer))
+}
+
+/// A submitted body that got past every cheap check: the next step is the
+/// memory-hard proof-of-work.
+struct Staged {
+    sealed: Vec<u8>,
+    answer: Vec<u8>,
+    nonce: u64,
+    ch: Challenge,
+}
+
+/// Everything verification checks before the proof-of-work: the form, the
+/// challenge's MAC, its age and who it was issued to.
+fn stage(keys: &KeySet, client: &Client<'_>, body: &[u8], now: u64) -> Result<Staged, Outcome> {
+    let (form, answer) = match parse_form(body) {
+        Some(f) => f,
+        None => return Err(Outcome::Invalid(Reason::BadForm)),
+    };
+    let sealed = match token::decode(form.challenge, MAX_VERIFY_BODY) {
+        Ok(s) => s,
+        Err(_) => return Err(Outcome::Invalid(Reason::BadChallenge)),
+    };
+    let ch = match Challenge::open(keys, &sealed) {
+        Ok(c) => c,
+        Err(TokenError::BadMac) => return Err(Outcome::Invalid(Reason::BadMac)),
+        Err(_) => return Err(Outcome::Invalid(Reason::BadChallenge)),
+    };
+    // Cheap checks first: a stale challenge, or one issued to another
+    // client, never costs a memory-hard attempt. Without this, one harvested
+    // challenge could be replayed from anywhere, forever, each post forcing
+    // an scrypt run on the worker.
+    let fresh = ch.issued_at <= now.saturating_add(CLOCK_SKEW)
+        && now <= ch.issued_at.saturating_add(CHALLENGE_TTL);
+    if !fresh || ch.binding != client.binding() {
+        return Err(Outcome::Retry { location: ch.return_to });
+    }
+    Ok(Staged { sealed, answer, nonce: form.nonce, ch })
+}
+
+/// If verifying `body` would cost a memory-hard proof-of-work attempt (it
+/// passes every cheap check), the nonce of its challenge, which is also the
+/// id of the clearance it would earn. The caller can count such attempts
+/// before making them.
+pub fn needs_work(keys: &KeySet, client: &Client<'_>, body: &[u8], now: u64) -> Option<[u8; NONCE_LEN]> {
+    stage(keys, client, body, now).ok().map(|s| s.ch.nonce)
 }
 
 /// Check a submitted solution and, if it is good, issue a clearance cookie
@@ -237,31 +295,16 @@ pub fn verify(
     ttl: u64,
     enforce_probes: bool,
 ) -> Outcome {
-    let (form, answer) = match parse_form(body) {
-        Some(f) => f,
-        None => return Outcome::Invalid(Reason::BadForm),
-    };
-    let form = Form { answer: &answer, ..form };
-    let sealed = match token::decode(form.challenge, MAX_VERIFY_BODY) {
+    let Staged { sealed, answer, nonce, ch } = match stage(keys, client, body, now) {
         Ok(s) => s,
-        Err(_) => return Outcome::Invalid(Reason::BadChallenge),
+        Err(outcome) => return outcome,
     };
-    let ch = match Challenge::open(keys, &sealed) {
-        Ok(c) => c,
-        Err(TokenError::BadMac) => return Outcome::Invalid(Reason::BadMac),
-        Err(_) => return Outcome::Invalid(Reason::BadChallenge),
-    };
-    if !pow::check(&pow::prefix(&sealed, form.answer), form.nonce, ch.difficulty, ch.cost) {
+    if !pow::check(&pow::prefix(&sealed, &answer), nonce, ch.difficulty, ch.cost) {
         return Outcome::Invalid(Reason::BadSolution);
-    }
-    let fresh = ch.issued_at <= now.saturating_add(CLOCK_SKEW)
-        && now <= ch.issued_at.saturating_add(CHALLENGE_TTL);
-    if !fresh || ch.binding != client.binding() {
-        return Outcome::Retry { location: ch.return_to };
     }
     let probes_ok = Probes::candidates(keys, client.host, &ch.nonce)
         .iter()
-        .any(|p| p.expected().as_bytes() == form.answer);
+        .any(|p| p.expected().as_bytes() == answer.as_slice());
     if enforce_probes && !probes_ok {
         return Outcome::Invalid(Reason::ProbeMismatch);
     }
@@ -269,7 +312,7 @@ pub fn verify(
         issued_at: now,
         expires_at: now.saturating_add(ttl),
         difficulty: ch.difficulty,
-        flags: if probes_ok { FLAG_PROBES_OK } else { 0 },
+        flags: (if probes_ok { FLAG_PROBES_OK } else { 0 }) | ((ch.cost & FLAG_MASK) << COST_SHIFT),
         id: ch.nonce,
         binding: ch.binding,
     };
@@ -366,6 +409,9 @@ mod tests {
         let info = clearance(&k, &c, cookie.as_bytes(), NOW + 10).unwrap();
         assert_eq!(info.flags, FLAG_PROBES_OK);
         assert_eq!(info.expires_at, NOW + 5 + 3600);
+        assert_eq!(info.issued_at, NOW + 5);
+        assert_eq!(info.difficulty, 8);
+        assert_eq!(info.cost, 0);
         assert_ne!(info.id, [0u8; CLEARANCE_ID_LEN]);
         assert!(!clearance_ok(&k, &c, cookie.as_bytes(), NOW + 5 + 3600));
         assert!(!clearance_ok(&k, &client(b"curl/8"), cookie.as_bytes(), NOW + 10));
@@ -455,6 +501,42 @@ mod tests {
     }
 
     #[test]
+    fn needs_work_only_past_the_cheap_checks() {
+        let k = keys();
+        let c = client(b"UA");
+        let body = solve(&k, &c, b"/a");
+        let id = needs_work(&k, &c, &body, NOW).unwrap();
+        match verify(&k, &c, &body, NOW, 60, true) {
+            Outcome::Cleared { cookie, .. } => assert_eq!(clearance(&k, &c, cookie.as_bytes(), NOW).unwrap().id, id),
+            other => panic!("{other:?}"),
+        }
+        assert!(needs_work(&k, &c, &body, NOW + CHALLENGE_TTL + 1).is_none());
+        assert!(needs_work(&k, &client(b"other"), &body, NOW).is_none());
+        assert!(needs_work(&k, &c, b"x", NOW).is_none());
+        let mut forged = body.clone();
+        let at = forged.iter().position(|&b| b == b'&').unwrap() - 1;
+        forged[at] = if forged[at] == b'A' { b'B' } else { b'A' };
+        assert!(needs_work(&k, &c, &forged, NOW).is_none());
+    }
+
+    #[test]
+    fn stale_or_foreign_never_reaches_the_work() {
+        let k = keys();
+        let c = client(b"UA");
+        // An unsolved challenge: a wrong nonce would be BadSolution if the
+        // work were checked, but stale or foreign posts are refused first.
+        let body = String::from_utf8(solve(&k, &c, b"/a")).unwrap();
+        let (head, rest) = body.split_once("&n=").unwrap();
+        let (_, r) = rest.split_once("&r=").unwrap();
+        let forged = format!("{head}&n=0&r={r}");
+        let forged = forged.as_bytes();
+        let stale = verify(&k, &c, forged, NOW + CHALLENGE_TTL + 1, 60, true);
+        assert_eq!(stale, Outcome::Retry { location: b"/a".to_vec() });
+        let foreign = verify(&k, &client(b"other"), forged, NOW, 60, true);
+        assert_eq!(foreign, Outcome::Retry { location: b"/a".to_vec() });
+    }
+
+    #[test]
     fn forged_or_malformed_is_invalid() {
         let k = keys();
         let c = client(b"UA");
@@ -520,7 +602,13 @@ mod tests {
         let prefix = pow::prefix(&token::decode(chal.as_bytes(), 4096).unwrap(), answer.as_bytes());
         let n = pow::solve(&prefix, 3, 10);
         let body = format!("c={chal}&n={n}&r={}", answer.replace(',', "%2C"));
-        assert!(matches!(verify(&k, &c, body.as_bytes(), NOW, 60, true), Outcome::Cleared { .. }));
+        match verify(&k, &c, body.as_bytes(), NOW, 60, true) {
+            Outcome::Cleared { cookie, .. } => {
+                let info = clearance(&k, &c, cookie.as_bytes(), NOW).unwrap();
+                assert_eq!((info.difficulty, info.cost, info.flags), (3, 10, FLAG_PROBES_OK));
+            }
+            other => panic!("{other:?}"),
+        }
         // The same nonce found with plain SHA-256 work does not count.
         let cheap = pow::solve(&prefix, 3, 0);
         if !pow::check(&prefix, cheap, 3, 10) {

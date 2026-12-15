@@ -406,6 +406,26 @@
       return;
     }
 
+    // A challenge that keeps coming back (a clearance the site never gets to
+    // see, e.g. hidden behind another site's cookie of the same name) must
+    // not keep the browser solving forever.
+    try {
+      var key = 'coleice-solves', now = Date.now();
+      var recent = JSON.parse(sessionStorage.getItem(key) || '[]');
+      recent = (recent instanceof Array ? recent : []).filter(function (t) {
+        return typeof t === 'number' && now - t < 60000 && t <= now;
+      });
+      if (recent.length >= 5) {
+        say('This site keeps asking to check your browser. Make sure its cookies are not blocked, ' +
+            'then reload the page in a minute.', 'failed');
+        return;
+      }
+      recent.push(now);
+      sessionStorage.setItem(key, JSON.stringify(recent));
+    } catch (e) {
+      // No session storage: carry on.
+    }
+
     // The probe answer is part of what gets hashed, so it comes first.
     var answer = probe(form.getAttribute('data-probe') || '');
     form.elements.r.value = answer;

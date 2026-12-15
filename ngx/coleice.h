@@ -18,13 +18,17 @@
 #define COLEICE_DEFAULT_DIFFICULTY  6
 #define COLEICE_DEFAULT_COST        14      /* 2^14 * 128 bytes = 2 MiB */
 #define COLEICE_MIN_COST            10
-#define COLEICE_MAX_COST            18
+#define COLEICE_MAX_COST            15      /* 4 MiB: scrypt with r = 1 */
 #define COLEICE_MAX_DIFFICULTY      32
 #define COLEICE_MAX_SECRET_LEN      4096
 #define COLEICE_MAX_VERIFY_BODY     4096
 #define COLEICE_NONCE_LEN           16
 #define COLEICE_CLEARANCE_ID_LEN    16
+#define COLEICE_CLEARANCE_LEN       134     /* encoded clearance cookie value */
 #define COLEICE_FLAG_PROBES_OK      1
+#define COLEICE_REP_MAX_BYTES       134217728  /* largest reputation database */
+#define COLEICE_CHALLENGE_TTL       120     /* core/src/lib.rs CHALLENGE_TTL */
+#define COLEICE_CLOCK_SKEW          60      /* core/src/lib.rs CLOCK_SKEW */
 
 /* coleice_tls_assess() verdicts. */
 #define COLEICE_TLS_NONE        0
@@ -75,8 +79,11 @@ typedef struct {
 
 typedef struct {
     uint8_t          id[COLEICE_CLEARANCE_ID_LEN];
-    uint8_t          flags;
+    uint8_t          flags;        /* COLEICE_FLAG_* */
     uint64_t         expires_at;
+    uint64_t         issued_at;
+    uint8_t          difficulty;   /* of the challenge solved for it */
+    uint8_t          cost;         /* memory cost of that challenge */
 } coleice_clearance_t;
 
 typedef struct {
@@ -119,6 +126,13 @@ int coleice_verify(const coleice_keys_t *keys, const coleice_client_t *client,
     coleice_buf_t *cookie, coleice_buf_t *location, uint8_t *probes_ok,
     coleice_slice_t *reason);
 
+/* 1 if verifying `body` would cost a memory-hard proof-of-work attempt
+ * (it passes the form, MAC, age and binding checks), with `id` set to the
+ * id of the clearance it would earn; else 0. */
+int coleice_verify_needs_work(const coleice_keys_t *keys,
+    const coleice_client_t *client, coleice_slice_t body, uint64_t now,
+    uint8_t id[COLEICE_CLEARANCE_ID_LEN]);
+
 /* COLEICE_OK, or COLEICE_INVALID with `reason` set to a static message. */
 int coleice_template_check(coleice_slice_t tpl, coleice_slice_t *reason);
 
@@ -134,6 +148,8 @@ typedef struct {
 #define COLEICE_REP_MAX_FLAGS  32
 
 int coleice_reputation_valid(coleice_slice_t db);
+/* When `db` was compiled (Unix seconds); 0 if it is not valid. */
+uint64_t coleice_reputation_generated_at(coleice_slice_t db);
 int coleice_reputation_lookup(coleice_slice_t db, coleice_slice_t addr,
     coleice_rep_t *out);
 uint32_t coleice_reputation_score(uint32_t flags);

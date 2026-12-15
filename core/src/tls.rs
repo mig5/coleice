@@ -9,7 +9,10 @@
 //! (curl-impersonate, uTLS) pass this check and meet the challenge instead.
 //!
 //! The rules are deliberately few and conservative: a "mismatch" should
-//! never be a real browser.
+//! never be a real browser. That assumes the server offers TLS 1.3 (nginx's
+//! default with OpenSSL 1.1.1 and later): where it does not, every browser
+//! negotiates TLS 1.2 and reads as a mismatch. SECURITY.md lists this among
+//! the deployment assumptions.
 
 /// The verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

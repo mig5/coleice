@@ -13,13 +13,39 @@ set -euo pipefail
 
 # Never download as root. Run by hand as root, drop to the coleice user
 # (also keeps root-owned files out of the state directory, which the
-# systemd service could then no longer update).
-if [ "$(id -u)" = 0 ] && [ -z "${COLEICE_ALLOW_ROOT:-}" ]; then
-  if ! id coleice >/dev/null 2>&1; then
+# systemd service could then no longer update). The state directory belongs
+# to that user, so root never works in it: COLEICE_ALLOW_ROOT is only for
+# systems without the user (containers), where root owns the directory.
+#
+# The dropped process gets a new session, a clean environment and no file
+# descriptor of root's: stdin is /dev/null, every other inherited descriptor
+# is closed, and its output reaches root's terminal only through a pipe read
+# by root, with control characters made visible (cat -v). Nothing it runs
+# can reach root's terminal or settings.
+if [ "$(id -u)" = 0 ]; then
+  if id coleice >/dev/null 2>&1; then
+    keep=()
+    for v in COLEICE_REPUTATION_CONF COLEICE_STATE_DIR COLEICE_REPUTATION_BIN COLEICE_MIN_INTERVAL \
+             COLEICE_MAX_FEED_BYTES http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do
+      [ -n "${!v:-}" ] && keep+=("$v=${!v}")
+    done
+    set +e
+    (
+      for fd in /proc/self/fd/*; do
+        n="${fd##*/}"
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        # (No redirection here: on a bare exec it would stay in force.)
+        [ "$n" -gt 2 ] && exec {n}>&-
+      done
+      exec setsid --wait setpriv --reuid=coleice --regid=coleice --clear-groups --reset-env --no-new-privs \
+        -- env "${keep[@]}" "$0" "$@"
+    ) </dev/null 2>&1 | cat -v
+    exit "${PIPESTATUS[0]}"
+  fi
+  if [ -z "${COLEICE_ALLOW_ROOT:-}" ]; then
     echo "coleice-reputation-update: the coleice user does not exist; refusing to run as root" >&2
     exit 1
   fi
-  exec setpriv --reuid=coleice --regid=coleice --clear-groups -- "$0" "$@"
 fi
 
 CONF="${COLEICE_REPUTATION_CONF:-/etc/coleice/reputation.conf}"
@@ -28,12 +54,37 @@ COMPILER="${COLEICE_REPUTATION_BIN:-/usr/bin/coleice-reputation}"
 FEEDS="$STATE/feeds"
 UA="coleice-reputation/0.1 (+https://git.mig5.net/mig5/coleice)"
 MIN_INTERVAL="${COLEICE_MIN_INTERVAL:-3600}"
+# Largest feed kept, downloaded or decompressed (the compiler reads no more).
+MAX_FEED="${COLEICE_MAX_FEED_BYTES:-268435456}"
 NOW="$(date +%s)"
+# Feed data older than this is reported (and nginx warns about the database).
+STALE=$((7 * 86400))
+
+for n in "$MIN_INTERVAL" "$MAX_FEED"; do
+  case "$n" in
+    ''|*[!0-9]*|???????????????*) echo "coleice-reputation-update: COLEICE_MIN_INTERVAL and COLEICE_MAX_FEED_BYTES must be numbers (at most 14 digits)" >&2; exit 1 ;;
+  esac
+done
+MIN_INTERVAL=$((10#$MIN_INTERVAL))
+MAX_FEED=$((10#$MAX_FEED))
 
 umask 022
 mkdir -p "$FEEDS"
 
+# One run at a time (the timer and a manual run), so neither compiles the
+# other's half-written feeds. The lock is a file only this account can open
+# (0600, in a directory only it can write): a lock any account could open
+# would let it stop every update.
+lockfile="$STATE/.update.lock"
+( umask 077 && : >> "$lockfile" ) && chmod 0600 -- "$lockfile"
+exec {lock}<"$lockfile"
+if ! flock -n "$lock"; then
+  echo "coleice-reputation-update: another update is running; not starting a second one" >&2
+  exit 0
+fi
+
 args=()
+oldest="$NOW"   # the oldest feed data compiled, as the database's age
 sources="# Feeds compiled into reputation.db on $(date -u +%Y-%m-%dT%H:%M:%SZ)
 # Includes Spamhaus DROP data, (c) The Spamhaus Project, https://www.spamhaus.org/"
 
@@ -41,15 +92,26 @@ while read -r kind url _; do
   case "$kind" in ''|'#'*) continue ;; esac
   file="$FEEDS/$(printf '%s' "$url" | sha256sum | cut -c1-16)"
 
+  # Never write through anything left at these names.
+  rm -f -- "$file.new" "$file.tmp" "$file.etag.new" "$file.fetched.new"
+  status=""   # HTTP status of a download made in this run
+
   case "$url" in
     file://*)
-      if ! cp -- "${url#file://}" "$file.new"; then
+      path="${url#file://}"
+      path="${path#localhost}"
+      if ! cp -- "$path" "$file.new"; then
         echo "warning: cannot read $url" >&2
       fi ;;
     https://*)
-      last=0
-      [ -f "$file.fetched" ] && last="$(cat -- "$file.fetched" 2>/dev/null || echo 0)"
-      if [ -s "$file" ] && [ $((NOW - last)) -lt "$MIN_INTERVAL" ]; then
+      # The state directory is writable by the updater's user only, but
+      # still: this is data, so take only digits and never evaluate it.
+      last="$(head -c 12 -- "$file.fetched" 2>/dev/null || true)"
+      case "$last" in ''|*[!0-9]*) last=0 ;; esac
+      last=$((10#$last))
+      [ "$last" -le "$NOW" ] || last=0
+      # (0: never downloaded successfully; any copy is of unknown age.)
+      if [ -s "$file" ] && [ "$((NOW - last))" -lt "$MIN_INTERVAL" ]; then
         :  # fetched recently: reuse the copy we have
       else
         cond=()
@@ -57,31 +119,76 @@ while read -r kind url _; do
           cond+=(-z "$file")
           [ -f "$file.etag" ] && cond+=(--etag-compare "$file.etag")
         fi
-        if curl -fsSL --max-time 300 --retry 2 -A "$UA" -R "${cond[@]}" \
-             --etag-save "$file.etag.new" -o "$file.new" -- "$url"; then
-          printf '%s\n' "$NOW" > "$file.fetched"
-          # A 304 leaves no new body and an empty ETag file: keep the old one.
-          [ -s "$file.etag.new" ] && mv -- "$file.etag.new" "$file.etag"
+        # HTTPS on every hop, redirects included: a plaintext leg would let
+        # anyone on it rewrite who counts as a verified crawler. The file
+        # size limit also stops downloads of unknown length (curl before 8.4
+        # only checks --max-filesize against a declared length).
+        if status="$( ulimit -f $((MAX_FEED / 1024 + 1))
+               exec curl -fsSL --proto =https --proto-redir =https --max-filesize "$MAX_FEED" \
+                 --max-time 300 --retry 2 -A "$UA" -R "${cond[@]}" -w '%{http_code}' \
+                 --etag-save "$file.etag.new" -o "$file.new" -- "$url" )"; then
+          # Counted as fresh below, once the copy is in place (or for 304).
+          :
         else
           echo "warning: download failed, keeping previous copy: $url" >&2
-          rm -f -- "$file.new"
+          status=""
+          rm -f -- "$file.new" "$file.etag.new"
         fi
-        rm -f -- "$file.etag.new"
       fi ;;
     *)
       echo "warning: ignoring $url (only https:// and file:// are allowed)" >&2
       continue ;;
   esac
 
+  installed=0
   if [ -s "$file.new" ]; then
     case "$url" in
-      *.gz) gzip -dc -- "$file.new" > "$file.tmp" && touch -r "$file.new" -- "$file.tmp" \
-              && mv -- "$file.tmp" "$file" ;;
-      *) mv -- "$file.new" "$file" ;;
+      *.gz)
+        if gzip -dc -- "$file.new" | head -c "$((MAX_FEED + 1))" > "$file.tmp" \
+           && [ "$(stat -c %s -- "$file.tmp")" -le "$MAX_FEED" ]; then
+          touch -r "$file.new" -- "$file.tmp" && mv -- "$file.tmp" "$file" && installed=1
+        else
+          echo "warning: cannot decompress $url, or larger than $MAX_FEED bytes; keeping previous copy" >&2
+        fi ;;
+      *)
+        if [ "$(stat -c %s -- "$file.new")" -le "$MAX_FEED" ]; then
+          mv -- "$file.new" "$file" && installed=1
+        else
+          echo "warning: $url is larger than $MAX_FEED bytes; keeping previous copy" >&2
+        fi ;;
     esac
+  elif [ -n "$status" ] && [ "$status" != 304 ]; then
+    echo "warning: $url sent an empty body; keeping previous copy" >&2
   fi
   rm -f -- "$file.new" "$file.tmp"
+
+  # A download counts as fresh only once its body is in place, or when the
+  # server said the copy we have is current (304). Only then is its ETag
+  # kept, so a refused body cannot turn into a later 304.
+  if [ -n "$status" ] && { [ "$installed" = 1 ] || [ "$status" = 304 ]; }; then
+    printf '%s\n' "$NOW" > "$file.fetched.new" && mv -f -- "$file.fetched.new" "$file.fetched"
+    last="$NOW"
+    if [ "$installed" = 1 ]; then
+      # The new body's ETag, or none: never the previous body's.
+      if [ -s "$file.etag.new" ]; then
+        mv -f -- "$file.etag.new" "$file.etag"
+      else
+        rm -f -- "$file.etag"
+      fi
+    fi
+  fi
+  rm -f -- "$file.etag.new"
   [ -s "$file" ] || continue
+
+  # How old the copy is that gets compiled.
+  case "$url" in
+    https://*)
+      if [ "$last" -eq 0 ]; then last=1; fi
+      if [ "$last" -lt "$oldest" ]; then oldest="$last"; fi
+      if [ $((NOW - last)) -gt "$STALE" ]; then
+        echo "warning: $url has not been downloaded for $(( (NOW - last) / 86400 )) days; compiling the old copy" >&2
+      fi ;;
+  esac
 
   case "$kind" in
     asn) args+=(--asn "$file") ;;
@@ -93,6 +200,10 @@ while read -r kind url _; do
   sources+=$'\n'"$kind $url"
 done < "$CONF"
 
-"$COMPILER" compile --out "$STATE/reputation.db" "${args[@]}"
-chmod 0644 "$STATE/reputation.db"
-printf '%s\n' "$sources" > "$STATE/SOURCES"
+# The compiler writes the database atomically, mode 0644 (umask 022). Its
+# timestamp is the age of the oldest feed data in it, so nginx warns when
+# the database, or any feed in it, goes stale.
+"$COMPILER" compile --out "$STATE/reputation.db" --generated-at "$oldest" "${args[@]}"
+rm -f -- "$STATE/SOURCES.tmp"
+printf '%s\n' "$sources" > "$STATE/SOURCES.tmp"
+mv -f -- "$STATE/SOURCES.tmp" "$STATE/SOURCES"

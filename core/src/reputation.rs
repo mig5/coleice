@@ -17,6 +17,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// File magic.
 pub const MAGIC: &[u8; 8] = b"COLEREP1";
+
+/// Largest database the nginx module loads (`COLEICE_REP_MAX_BYTES`). The
+/// compiler never writes a larger one.
+pub const MAX_DB_BYTES: usize = 128 * 1024 * 1024;
 const HEADER: usize = 8 + 8 + 4 + 4;
 const REC4: usize = 16;
 const REC6: usize = 40;
@@ -204,12 +208,51 @@ pub mod build {
         pub flags: u32,
     }
 
+    /// Widest IPv4 block, as a prefix length, that `search` or `ai` ranges
+    /// may cover, however they are written (one CIDR, or many adjacent or
+    /// overlapping ones, from one feed or several). Crawler lists publish
+    /// small blocks; anything broader is a broken or tampered feed, and
+    /// would let a whole network through a `coleice_bypass`.
+    pub const MIN_CRAWLER_PREFIX_V4: u32 = 16;
+
+    /// Widest IPv6 block, as a prefix length, that crawler ranges may cover.
+    pub const MIN_CRAWLER_PREFIX_V6: u32 = 32;
+
+    /// Most IPv4 addresses one input may flag as crawlers, in total (four
+    /// /16s; the largest published list, OpenAI's, has about 72,000).
+    pub const MAX_CRAWLER_ADDRS_V4: u128 = 4 << (32 - MIN_CRAWLER_PREFIX_V4);
+
+    /// Most IPv6 addresses one input may flag as crawlers (four /32s).
+    pub const MAX_CRAWLER_ADDRS_V6: u128 = 4 << (128 - MIN_CRAWLER_PREFIX_V6);
+
+    /// Most ranges taken from one input. The largest real feed (iptoasn.com)
+    /// has under a million; this bounds the compiler's memory.
+    pub const MAX_RANGES_PER_INPUT: usize = 2_000_000;
+
+    const CRAWLER: u32 = flag::SEARCH | flag::AI;
+
     /// Collected input.
     #[derive(Default)]
     pub struct Builder {
         v4: Vec<Range<u32>>,
         v6: Vec<Range<u128>>,
         flagged_asns: Vec<(u32, u32)>,
+        too_broad: usize,
+        input_start: (usize, usize, usize),
+        input_overflow: bool,
+    }
+
+    /// Whether a range is too broad for a crawler flag.
+    fn too_broad_for_crawlers(start: IpAddr, end: IpAddr) -> bool {
+        match (start, end) {
+            (IpAddr::V4(s), IpAddr::V4(e)) => {
+                u64::from(u32::from(e)) - u64::from(u32::from(s)) >= 1u64 << (32 - MIN_CRAWLER_PREFIX_V4)
+            }
+            (IpAddr::V6(s), IpAddr::V6(e)) => {
+                u128::from(e).wrapping_sub(u128::from(s)) >= 1u128 << (128 - MIN_CRAWLER_PREFIX_V6)
+            }
+            _ => true,
+        }
     }
 
     /// Parse `a.b.c.d`, `a.b.c.d/n`, IPv6 and IPv6/n into an inclusive
@@ -247,7 +290,49 @@ pub mod build {
             Self::default()
         }
 
+        fn input_len(&self) -> usize {
+            (self.v4.len() - self.input_start.0) + (self.v6.len() - self.input_start.1)
+                + (self.flagged_asns.len() - self.input_start.2)
+        }
+
+        /// Start reading a new input; see [`Builder::end_input`].
+        pub fn begin_input(&mut self) {
+            self.input_start = (self.v4.len(), self.v6.len(), self.flagged_asns.len());
+            self.input_overflow = false;
+        }
+
+        /// The largest database the ranges so far could compile to: the
+        /// merge emits at most two records per range, plus one.
+        pub fn worst_case_bytes(&self) -> usize {
+            HEADER + (2 * self.v4.len() + 1) * REC4 + (2 * self.v6.len() + 1) * REC6
+        }
+
+        /// Finish an input. If it held more than [`MAX_RANGES_PER_INPUT`]
+        /// entries, or could make the database larger than the module loads
+        /// ([`MAX_DB_BYTES`]), none of it is kept and this returns false:
+        /// one oversized feed never costs the others.
+        pub fn end_input(&mut self) -> bool {
+            if !self.input_overflow && self.worst_case_bytes() <= MAX_DB_BYTES {
+                return true;
+            }
+            self.v4.truncate(self.input_start.0);
+            self.v6.truncate(self.input_start.1);
+            self.flagged_asns.truncate(self.input_start.2);
+            self.input_overflow = false;
+            false
+        }
+
+        fn full(&mut self) -> bool {
+            if self.input_len() >= MAX_RANGES_PER_INPUT {
+                self.input_overflow = true;
+            }
+            self.input_overflow
+        }
+
         fn add(&mut self, start: IpAddr, end: IpAddr, asn: u32, flags: u32) -> bool {
+            if self.full() {
+                return false;
+            }
             match (start, end) {
                 (IpAddr::V4(s), IpAddr::V4(e)) if u32::from(s) <= u32::from(e) => {
                     self.v4.push(Range { start: s.into(), end: e.into(), asn, flags })
@@ -265,6 +350,9 @@ pub mod build {
         pub fn add_asn_tsv(&mut self, text: &str) -> usize {
             let mut n = 0;
             for line in text.lines() {
+                if self.input_overflow {
+                    break;
+                }
                 let mut f = line.split('\t');
                 let (s, e, asn) = match (f.next(), f.next(), f.next()) {
                     (Some(s), Some(e), Some(a)) => (s, e, a),
@@ -284,26 +372,78 @@ pub mod build {
         /// Any text (plain lists, CSV, JSON): every token that is an IP
         /// address or CIDR gets `flags`. Returns the number of ranges taken.
         pub fn add_ranges(&mut self, text: &str, flags: u32) -> usize {
+            let mark = (self.v4.len(), self.v6.len());
             let mut n = 0;
             let is_token = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.' || c == '/';
             for tok in text.split(|c: char| !is_token(c)) {
+                if self.input_overflow {
+                    break;
+                }
                 if tok.len() < 3 || !(tok.contains('.') || tok.contains(':')) {
                     continue;
                 }
                 if let Some((s, e)) = parse_cidr(tok) {
+                    if flags & CRAWLER != 0 && too_broad_for_crawlers(s, e) {
+                        self.too_broad += 1;
+                        continue;
+                    }
                     if self.add(s, e, 0, flags) {
                         n += 1;
                     }
                 }
             }
+            if flags & CRAWLER != 0
+                && (covered(&self.v4[mark.0..]) > MAX_CRAWLER_ADDRS_V4
+                    || covered(&self.v6[mark.1..]) > MAX_CRAWLER_ADDRS_V6)
+            {
+                // A crawler list claiming this much is broken or tampered:
+                // take none of it.
+                self.v4.truncate(mark.0);
+                self.v6.truncate(mark.1);
+                self.too_broad += n.max(1);
+                return 0;
+            }
+            n
+        }
+
+        /// How many ranges were refused so far for being too broad to carry
+        /// a crawler flag (see [`MIN_CRAWLER_PREFIX_V4`]).
+        pub fn too_broad(&self) -> usize {
+            self.too_broad
+        }
+
+        /// Drop the crawler flags of every `search` or `ai` range that is
+        /// part of a block wider than the crawler bound, counting them as
+        /// too broad. Adjacent and overlapping ranges count as one block, so
+        /// splitting a wide range into narrow ones does not get around the
+        /// bound. Returns how many ranges lost a flag.
+        pub fn enforce_crawler_bounds(&mut self) -> usize {
+            let max4 = 1u128 << (32 - MIN_CRAWLER_PREFIX_V4);
+            let max6 = 1u128 << (128 - MIN_CRAWLER_PREFIX_V6);
+            let mut n = 0;
+            for f in [flag::SEARCH, flag::AI] {
+                n += clear_wide_blocks(&mut self.v4, f, max4);
+                n += clear_wide_blocks(&mut self.v6, f, max6);
+            }
+            self.v4.retain(|r| r.flags != 0 || r.asn != 0);
+            self.v6.retain(|r| r.flags != 0 || r.asn != 0);
+            self.too_broad += n;
             n
         }
 
         /// ASN lists: lines starting with `123` or `AS123`, or JSON lines
-        /// with `"asn":123`. Every range of those ASNs gets `flags`.
+        /// with `"asn":123`. Every range of those ASNs gets `flags`, except
+        /// crawler flags: a whole network is never a verified crawler.
         pub fn add_asn_flags(&mut self, text: &str, flags: u32) -> usize {
+            let flags = flags & !CRAWLER;
+            if flags == 0 {
+                return 0;
+            }
             let mut n = 0;
             for line in text.lines() {
+                if self.full() {
+                    break;
+                }
                 let t = line.trim();
                 let digits = if let Some(i) = t.find("\"asn\":") {
                     &t[i + 6..]
@@ -324,8 +464,10 @@ pub mod build {
             n
         }
 
-        /// Merge everything into sorted, disjoint ranges.
-        pub fn finish(self) -> (Vec<Range<u32>>, Vec<Range<u128>>) {
+        /// Merge everything into sorted, disjoint ranges (after enforcing
+        /// the crawler bound).
+        pub fn finish(mut self) -> (Vec<Range<u32>>, Vec<Range<u128>>) {
+            self.enforce_crawler_bounds();
             let mut by_asn: Vec<(u32, u32)> = self.flagged_asns;
             by_asn.sort_unstable();
             let asn_flags = |asn: u32| -> u32 {
@@ -344,6 +486,8 @@ pub mod build {
         fn prev(self) -> Option<Self>;
         /// The last address.
         const MAX: Self;
+        /// `self - start`, widened (`start <= self`).
+        fn minus(self, start: Self) -> u128;
     }
     impl Addr for u32 {
         const MAX: Self = u32::MAX;
@@ -352,6 +496,9 @@ pub mod build {
         }
         fn prev(self) -> Option<Self> {
             self.checked_sub(1)
+        }
+        fn minus(self, start: Self) -> u128 {
+            u128::from(self - start)
         }
     }
     impl Addr for u128 {
@@ -362,6 +509,68 @@ pub mod build {
         fn prev(self) -> Option<Self> {
             self.checked_sub(1)
         }
+        fn minus(self, start: Self) -> u128 {
+            self - start
+        }
+    }
+
+    /// How many addresses `ranges` cover together (overlaps counted once).
+    fn covered<T: Addr>(ranges: &[Range<T>]) -> u128 {
+        let mut v: Vec<(T, T)> = ranges.iter().map(|r| (r.start, r.end)).collect();
+        v.sort_unstable();
+        let mut total: u128 = 0;
+        let mut cur: Option<(T, T)> = None;
+        for (s, e) in v {
+            cur = match cur {
+                Some((cs, ce)) if s <= ce => Some((cs, if e > ce { e } else { ce })),
+                Some((cs, ce)) => {
+                    total = total.saturating_add(ce.minus(cs)).saturating_add(1);
+                    Some((s, e))
+                }
+                None => Some((s, e)),
+            };
+        }
+        if let Some((cs, ce)) = cur {
+            total = total.saturating_add(ce.minus(cs)).saturating_add(1);
+        }
+        total
+    }
+
+    /// Clear flag `f` from every range carrying it that lies in a block (a
+    /// run of adjacent or overlapping such ranges) spanning `max` addresses
+    /// or more. Returns how many ranges lost it.
+    fn clear_wide_blocks<T: Addr>(ranges: &mut [Range<T>], f: u32, max: u128) -> usize {
+        let mut idx: Vec<usize> = (0..ranges.len()).filter(|&i| ranges[i].flags & f != 0).collect();
+        idx.sort_unstable_by_key(|&i| (ranges[i].start, ranges[i].end));
+        let mut cleared = 0;
+        let mut b = 0;
+        while b < idx.len() {
+            let start = ranges[idx[b]].start;
+            let mut end = ranges[idx[b]].end;
+            let mut e = b + 1;
+            while e < idx.len() {
+                let r = &ranges[idx[e]];
+                let touches = match end.next() {
+                    Some(after) => r.start <= after,
+                    None => true,
+                };
+                if !touches {
+                    break;
+                }
+                if r.end > end {
+                    end = r.end;
+                }
+                e += 1;
+            }
+            if end.minus(start) >= max {
+                for &i in &idx[b..e] {
+                    ranges[i].flags &= !f;
+                    cleared += 1;
+                }
+            }
+            b = e;
+        }
+        cleared
     }
 
     /// Sweep over range boundaries. At each point the ASN is that of the
@@ -519,6 +728,88 @@ mod tests {
         assert_eq!(db.lookup(ip("::ffff:10.1.2.3")).flags, flag::HOSTING | flag::CLOUD | flag::TOR);
         assert_eq!(db.lookup_bytes(&[10, 1, 2, 3]).asn, 64500);
         assert_eq!(db.lookup_bytes(&[1, 2]), Entry::default());
+    }
+
+    #[test]
+    fn crawler_ranges_must_be_narrow() {
+        let mut b = Builder::new();
+        let feed = r#"{"prefixes":[{"ipv4Prefix":"0.0.0.0/0"},{"ipv6Prefix":"::/0"},
+            {"ipv4Prefix":"10.0.0.0/15"},{"ipv4Prefix":"66.249.64.0/27"},
+            {"ipv6Prefix":"2001:4860::/31"},{"ipv6Prefix":"2001:4860:4801:10::/64"},
+            {"ipv4Prefix":"10.2.0.0/16"}]}"#;
+        assert_eq!(b.add_ranges(feed, flag::SEARCH), 3);
+        assert_eq!(b.too_broad(), 4);
+        // Other kinds are not limited: cloud and DROP lists do hold big blocks.
+        assert_eq!(b.add_ranges("10.0.0.0/8 ::/16", flag::CLOUD), 2);
+        assert_eq!(b.too_broad(), 4);
+        let bytes = compile(b);
+        let db = Db::open(&bytes).unwrap();
+        assert_eq!(db.lookup(ip("192.0.2.1")).flags, 0);
+        assert_eq!(db.lookup(ip("66.249.64.1")).flags, flag::SEARCH);
+        assert_eq!(db.lookup(ip("10.1.0.1")).flags, flag::CLOUD);
+    }
+
+    #[test]
+    fn crawler_bound_holds_however_ranges_are_written() {
+        // 256 adjacent /16s are a /8.
+        let split: String = (0..=255).map(|b| format!("10.{b}.0.0/16\n")).collect();
+        let mut b = Builder::new();
+        assert_eq!(b.add_ranges(&split, flag::SEARCH), 0, "more than four /16s in total");
+        // Two adjacent /16s from two feeds are a /15.
+        let mut b = Builder::new();
+        assert_eq!(b.add_ranges("10.0.0.0/16", flag::SEARCH), 1);
+        assert_eq!(b.add_ranges("10.1.0.0/16 66.249.64.0/27", flag::SEARCH), 2);
+        assert_eq!(b.add_ranges("10.0.0.0/8", flag::CLOUD), 1);
+        let bytes = compile(b);
+        let db = Db::open(&bytes).unwrap();
+        assert_eq!(db.lookup(ip("10.0.0.1")).flags, flag::CLOUD);
+        assert_eq!(db.lookup(ip("10.1.0.1")).flags, flag::CLOUD);
+        assert_eq!(db.lookup(ip("66.249.64.1")).flags, flag::SEARCH);
+        // One /16 alone, and separate /16s up to the total, are fine.
+        let mut b = Builder::new();
+        assert_eq!(b.add_ranges("10.0.0.0/16 10.2.0.0/16 10.4.0.0/16 10.6.0.0/16", flag::AI), 4);
+        assert_eq!(b.enforce_crawler_bounds(), 0);
+        // Overlaps and IPv6 likewise.
+        let mut b = Builder::new();
+        assert_eq!(b.add_ranges("2001:db8::/33 2001:db8:8000::/33", flag::AI), 2);
+        assert_eq!(b.enforce_crawler_bounds(), 0, "together exactly a /32");
+        assert_eq!(b.add_ranges("2001:db9::/32", flag::AI), 1);
+        assert_eq!(b.enforce_crawler_bounds(), 3);
+        // Never for a whole ASN.
+        let mut b = Builder::new();
+        assert_eq!(b.add_asn_flags("64500\n", flag::SEARCH), 0);
+    }
+
+    #[test]
+    fn database_stays_loadable() {
+        let mut b = Builder::new();
+        b.begin_input();
+        b.add_asn_tsv("2001:db8::\t2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\t64500\tZZ\tX\n");
+        assert!(b.end_input());
+        b.begin_input();
+        let n = MAX_DB_BYTES / (2 * REC6) + 1;
+        let many: String = (0..n).map(|i| format!("2001:db8::{:x}:{:x}\n", i >> 16, i & 0xffff)).collect();
+        b.add_ranges(&many, flag::TOR);
+        assert!(!b.end_input(), "would not load");
+        assert!(b.worst_case_bytes() <= MAX_DB_BYTES);
+        let bytes = compile(b);
+        assert!(bytes.len() <= MAX_DB_BYTES);
+        assert_eq!(Db::open(&bytes).unwrap().lookup(ip("2001:db8::1")).asn, 64500);
+    }
+
+    #[test]
+    fn inputs_are_bounded() {
+        let mut b = Builder::new();
+        b.begin_input();
+        let big: String = (0..MAX_RANGES_PER_INPUT + 1).map(|i| format!("{}\n", Ipv4Addr::from(i as u32))).collect();
+        b.add_ranges(&big, flag::DROP);
+        assert!(!b.end_input());
+        b.begin_input();
+        assert_eq!(b.add_ranges("192.0.2.1", flag::DROP), 1);
+        assert!(b.end_input());
+        let bytes = compile(b);
+        assert_eq!(Db::open(&bytes).unwrap().lookup(ip("192.0.2.1")).flags, flag::DROP);
+        assert_eq!(Db::open(&bytes).unwrap().lookup(ip("0.0.0.5")).flags, 0);
     }
 
     #[test]

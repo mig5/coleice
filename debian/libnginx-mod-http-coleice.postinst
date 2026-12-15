@@ -6,9 +6,36 @@ set -e
 if [ "$1" = "configure" ] && [ ! -e /etc/coleice/secret ]; then
     mkdir -p /etc/coleice
     chmod 0755 /etc/coleice
-    (umask 077 && head -c 48 /dev/urandom | base64 > /etc/coleice/secret)
+    # Written whole, or not at all: a partial file would never be replaced.
+    # The temporary files are new (umask 077), and removed if anything fails.
+    (umask 077
+     rm -f /etc/coleice/secret.raw.new /etc/coleice/secret.new
+     head -c 48 /dev/urandom > /etc/coleice/secret.raw.new &&
+     [ "$(stat -c %s /etc/coleice/secret.raw.new)" = 48 ] &&
+     base64 < /etc/coleice/secret.raw.new > /etc/coleice/secret.new &&
+     rm -f /etc/coleice/secret.raw.new &&
+     mv /etc/coleice/secret.new /etc/coleice/secret) || {
+        rm -f /etc/coleice/secret.raw.new /etc/coleice/secret.new
+        echo "libnginx-mod-http-coleice: could not create /etc/coleice/secret" >&2
+        exit 1
+    }
 fi
 
 #DEBHELPER#
+
+# On upgrade, nginx must load the new module. A reload (what the trigger
+# above asks for) cannot: nginx gets the already loaded module back from
+# dlopen() and keeps running the old code. Do what nginx's own package does
+# on upgrade: a binary upgrade, or failing that a restart. Never with a
+# configuration that does not test clean, which would leave nginx down.
+if [ "$1" = "configure" ] && [ -n "$2" ] \
+   && invoke-rc.d --quiet nginx status >/dev/null 2>&1; then
+    if nginx -t -q >/dev/null 2>&1; then
+        invoke-rc.d nginx upgrade || invoke-rc.d nginx restart \
+            || echo "libnginx-mod-http-coleice: restart nginx to load the upgraded module" >&2
+    else
+        echo "libnginx-mod-http-coleice: nginx -t failed; restart nginx once it passes, to load the upgraded module" >&2
+    fi
+fi
 
 exit 0

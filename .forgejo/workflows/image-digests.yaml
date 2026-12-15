@@ -1,0 +1,117 @@
+# Forgejo setup required (same as dependency-security.yaml):
+#   Actions variable: SECURITY_BOT_USERNAME
+#   Actions secret:   SECURITY_BOT_TOKEN (PAT with write:repository; give the bot
+#                     account access to this repository only)
+# A PAT is intentional: pushes made with Forgejo's automatic workflow token do not trigger CI.
+#
+# `check` asks Docker Hub about the pinned images with no secrets and only
+# proposes new digests as a job output. `publish` validates that the
+# proposal changes nothing but `@sha256:` digests, then pushes it.
+# `notify` reports failures from a fresh container.
+
+name: Image digests
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    outputs:
+      payload: ${{ steps.check.outputs.payload }}
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git nodejs python3
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check pinned images
+        id: check
+        run: |
+          python3 .forgejo/scripts/pin_image_digests.py
+
+  publish:
+    needs: check
+    if: ${{ needs.check.outputs.payload != '' }}
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git nodejs python3
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate and publish
+        env:
+          PAYLOAD: ${{ needs.check.outputs.payload }}
+          BASE_BRANCH: main
+          SECURITY_BOT_USERNAME: ${{ vars.SECURITY_BOT_USERNAME }}
+          SECURITY_BOT_TOKEN: ${{ secrets.SECURITY_BOT_TOKEN }}
+          CI_FORGEJO_API_URL: ${{ forgejo.api_url }}
+          CI_FORGEJO_SERVER_URL: ${{ forgejo.server_url }}
+          CI_FORGEJO_REPOSITORY: ${{ forgejo.repository }}
+        run: |
+          printf '%s' "$PAYLOAD" | python3 .forgejo/scripts/publish_branch.py \
+            --branch security/image-digest-updates \
+            --title "security: update pinned container image digests" \
+            --allow Dockerfile \
+            --allow scripts/package.sh \
+            --allow .forgejo/workflows/dependency-security.yaml \
+            --allow .forgejo/workflows/image-digests.yaml
+
+  # Its own job, in a fresh container: the webhook URL never reaches a job
+  # that ran third-party tools.
+  notify:
+    needs: [check, publish]
+    if: ${{ failure() }}
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    steps:
+      - name: Install curl
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl
+
+      - name: Notify
+        env:
+          WEBHOOK_URL: ${{ secrets.NODERED_WEBHOOK_URL }}
+          REPOSITORY: ${{ forgejo.repository }}
+          RUN_NUMBER: ${{ forgejo.run_number }}
+          SERVER_URL: ${{ forgejo.server_url }}
+        run: |
+          curl -X POST \
+               -H "Content-Type: application/json" \
+               -d "{\"repository\":\"$REPOSITORY\",\"run_number\":\"$RUN_NUMBER\",\"status\":\"failure\",\"url\":\"$SERVER_URL/$REPOSITORY/actions/runs/$RUN_NUMBER\"}" \
+               "$WEBHOOK_URL"

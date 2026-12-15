@@ -41,8 +41,9 @@ pub const MAX_DIFFICULTY: u8 = 32;
 /// 2^14 blocks of 128 bytes, 2 MiB per attempt.
 pub const DEFAULT_COST: u8 = 14;
 
-/// Highest accepted memory cost (2^18 blocks, 32 MiB per attempt).
-pub const MAX_COST: u8 = 18;
+/// Highest accepted memory cost (2^15 blocks, 4 MiB per attempt). scrypt
+/// with `r = 1`, as used here, requires `log2(N) < 16`.
+pub const MAX_COST: u8 = 15;
 
 /// Lowest non-zero memory cost (2^10 blocks, 128 KiB per attempt). Cost 0
 /// means plain SHA-256 attempts.
@@ -57,3 +58,33 @@ pub const CLOCK_SKEW: u64 = 60;
 
 /// Largest verify request body accepted, in bytes.
 pub const MAX_VERIFY_BODY: usize = 4096;
+
+#[cfg(test)]
+mod tests {
+    /// The C glue keeps copies of these limits in ngx/coleice.h.
+    #[test]
+    fn c_header_agrees() {
+        let h = include_str!("../../ngx/coleice.h");
+        let define = |name: &str| -> u64 {
+            let line = h
+                .lines()
+                .find(|l| l.split_whitespace().nth(1) == Some(name))
+                .unwrap_or_else(|| panic!("{name} missing"));
+            line.split_whitespace().nth(2).unwrap().parse().unwrap()
+        };
+        assert_eq!(define("COLEICE_DEFAULT_DIFFICULTY"), u64::from(super::DEFAULT_DIFFICULTY));
+        assert_eq!(define("COLEICE_DEFAULT_COST"), u64::from(super::DEFAULT_COST));
+        assert_eq!(define("COLEICE_MIN_COST"), u64::from(super::MIN_COST));
+        assert_eq!(define("COLEICE_MAX_COST"), u64::from(super::MAX_COST));
+        assert_eq!(define("COLEICE_MAX_DIFFICULTY"), u64::from(super::MAX_DIFFICULTY));
+        assert_eq!(define("COLEICE_MAX_VERIFY_BODY"), super::MAX_VERIFY_BODY as u64);
+        assert_eq!(define("COLEICE_CHALLENGE_TTL"), super::CHALLENGE_TTL);
+        assert_eq!(define("COLEICE_CLOCK_SKEW"), super::CLOCK_SKEW);
+        assert_eq!(define("COLEICE_CLEARANCE_LEN"), crate::token::CLEARANCE_ENCODED_LEN as u64);
+        assert_eq!(define("COLEICE_FLAG_PROBES_OK"), u64::from(crate::token::FLAG_PROBES_OK));
+        assert_eq!(define("COLEICE_REP_MAX_BYTES"), crate::reputation::MAX_DB_BYTES as u64);
+        assert_eq!(define("COLEICE_NONCE_LEN"), crate::token::NONCE_LEN as u64);
+        assert_eq!(define("COLEICE_CLEARANCE_ID_LEN"), crate::token::CLEARANCE_ID_LEN as u64);
+        assert_eq!(define("COLEICE_MAX_SECRET_LEN"), crate::keys::MAX_SECRET_LEN as u64);
+    }
+}

@@ -11,3 +11,9 @@ debian/debhelper-build-stamp
 debian/files
 debian/*.substvars
 debian/libnginx-mod-http-coleice
+
+# Local secrets and keys never belong in the tree or a build context.
+.env
+.env.*
+*.pem
+*.key

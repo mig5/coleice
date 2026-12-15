@@ -3,7 +3,8 @@ set -e
 
 if [ "$1" = "purge" ]; then
     rm -rf /var/lib/coleice/feeds
-    rm -f /var/lib/coleice/reputation.db /var/lib/coleice/reputation.db.tmp /var/lib/coleice/SOURCES
+    rm -f /var/lib/coleice/reputation.db /var/lib/coleice/reputation.db.tmp /var/lib/coleice/SOURCES \
+          /var/lib/coleice/.update.lock
     rmdir /var/lib/coleice 2>/dev/null || true
 fi
 

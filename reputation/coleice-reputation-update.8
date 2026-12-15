@@ -13,7 +13,25 @@ and compiles them into
 which nginx re-reads without a reload. A feed that fails to download keeps
 its previous copy. Run by
 .BR coleice-reputation.timer ,
-which is installed disabled.
+which is installed disabled. Only one update runs at a time: a run that
+finds another in progress exits without doing anything.
+.SH ENVIRONMENT
+.TP
+.B COLEICE_MIN_INTERVAL
+Seconds between downloads of the same feed (default 3600).
+.TP
+.B COLEICE_MAX_FEED_BYTES
+Largest feed accepted, downloaded or decompressed (default 268435456).
+.TP
+.B COLEICE_ALLOW_ROOT
+Run as root where no
+.B coleice
+user exists. Where it exists, root always drops to it.
+.PP
+Feeds must be
+.B https://
+on every redirect, or
+.BR file:// .
 .SH FILES
 .I /etc/coleice/reputation.conf
 .br

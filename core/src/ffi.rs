@@ -85,6 +85,9 @@ pub struct CClearance {
     id: [u8; CLEARANCE_ID_LEN],
     flags: u8,
     expires_at: u64,
+    issued_at: u64,
+    difficulty: u8,
+    cost: u8,
 }
 
 /// A static asset.
@@ -202,7 +205,14 @@ pub unsafe extern "C" fn coleice_clearance_check(
         Some(ci) => {
             // SAFETY: guaranteed by the caller.
             if let Some(out) = unsafe { info.as_mut() } {
-                *out = CClearance { id: ci.id, flags: ci.flags, expires_at: ci.expires_at };
+                *out = CClearance {
+                    id: ci.id,
+                    flags: ci.flags,
+                    expires_at: ci.expires_at,
+                    issued_at: ci.issued_at,
+                    difficulty: ci.difficulty,
+                    cost: ci.cost,
+                };
             }
             1
         }
@@ -334,6 +344,39 @@ pub unsafe extern "C" fn coleice_verify(
     }
 }
 
+/// 1 if verifying `body` would cost a memory-hard proof-of-work attempt
+/// (it passes the form, MAC, age and binding checks), with `id` set to the
+/// id of the clearance it would earn; else 0.
+///
+/// # Safety
+/// `keys` and `c` must be valid or null; `body` must be readable; `id` must
+/// be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn coleice_verify_needs_work(
+    keys: *const ColeiceKeys,
+    c: *const CClient,
+    body: Slice,
+    now: u64,
+    id: *mut [u8; CLEARANCE_ID_LEN],
+) -> i32 {
+    // SAFETY: guaranteed by the caller.
+    let (keys, client) = match (unsafe { keys.as_ref() }, unsafe { client(c) }) {
+        (Some(k), Some(c)) => (k, c),
+        _ => return 0,
+    };
+    // SAFETY: guaranteed by the caller.
+    match verify::needs_work(&keys.0, &client, unsafe { body.bytes() }, now) {
+        Some(nonce) => {
+            // SAFETY: guaranteed by the caller.
+            if let Some(out) = unsafe { id.as_mut() } {
+                *out = nonce;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
 /// 0 if `template` is valid; otherwise 2, with `reason` set to a static
 /// message.
 ///
@@ -385,6 +428,16 @@ pub struct CRep {
 pub unsafe extern "C" fn coleice_reputation_valid(db: Slice) -> i32 {
     // SAFETY: guaranteed by the caller.
     i32::from(reputation::Db::open(unsafe { db.bytes() }).is_some())
+}
+
+/// When `db` was compiled, in Unix seconds; 0 if it is not valid.
+///
+/// # Safety
+/// `db` must be readable.
+#[no_mangle]
+pub unsafe extern "C" fn coleice_reputation_generated_at(db: Slice) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    reputation::Db::open(unsafe { db.bytes() }).map_or(0, |d| d.generated_at)
 }
 
 /// Look `addr` (4 or 16 raw bytes) up in `db`: 1 and `out` set if `db` is
@@ -501,9 +554,17 @@ mod tests {
             assert_eq!(ok, 0);
             assert_eq!(std::slice::from_raw_parts(loc.data, loc.len), b"/x");
             let cookie_bytes = std::slice::from_raw_parts(cookie.data, cookie.len);
-            let mut info = CClearance { id: [0; CLEARANCE_ID_LEN], flags: 9, expires_at: 0 };
+            let mut info = CClearance {
+                id: [0; CLEARANCE_ID_LEN],
+                flags: 9,
+                expires_at: 0,
+                issued_at: 0,
+                difficulty: 0,
+                cost: 9,
+            };
             assert_eq!(coleice_clearance_check(keys, &c, slice(cookie_bytes), 1002, &mut info), 1);
-            assert_eq!((info.flags, info.expires_at), (0, 1061));
+            assert_eq!((info.flags, info.expires_at, info.issued_at), (0, 1061, 1001));
+            assert_eq!((info.difficulty, info.cost), (4, 0));
             assert_ne!(info.id, [0; CLEARANCE_ID_LEN]);
             assert_eq!(coleice_clearance_check(keys, &c, slice(cookie_bytes), 2000, ptr::null_mut()), 0);
             assert_eq!(coleice_clearance_check(ptr::null(), &c, slice(cookie_bytes), 1002, ptr::null_mut()), 0);

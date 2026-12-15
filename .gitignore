@@ -16,3 +16,9 @@ debian/copyright
 debian/tests/control
 *.swp
 debian/*.debhelper
+
+# Local secrets and keys never belong in the tree or a build context.
+.env
+.env.*
+*.pem
+*.key

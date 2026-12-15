@@ -17,6 +17,12 @@ UMask=0022
 StateDirectory=coleice
 StateDirectoryMode=0755
 
+# Bounds for a misbehaving feed (each is at most 256 MiB, and the compiler
+# holds several times its input in memory; each input is also limited to
+# 2 million entries).
+MemoryMax=1G
+LimitFSIZE=512M
+
 # It downloads files and compiles them; it needs nothing else.
 CapabilityBoundingSet=
 AmbientCapabilities=

@@ -13,6 +13,9 @@
 //! `version u8 | kind u8 | issued_at u64 | expires_at u64 | difficulty u8 |
 //!  flags u8 | id [16] | binding [32] | mac [32]`
 //!
+//! A clearance's `flags` hold `FLAG_*` bits in the low four bits and the
+//! memory cost of the solved challenge in the high four.
+//!
 //! A clearance's id is the random nonce of the challenge it was issued for,
 //! so one solved challenge is one identity: posting the same solution again
 //! yields a cookie with the same id, which cannot escape metering.
@@ -42,6 +45,13 @@ const CLEARANCE_BODY: usize = 1 + 1 + 8 + 8 + 1 + 1 + CLEARANCE_ID_LEN + BINDING
 
 /// Clearance flag: the browser probes returned the expected answer.
 pub const FLAG_PROBES_OK: u8 = 1;
+
+/// The low bits of a clearance's `flags` byte that hold `FLAG_*` bits.
+pub const FLAG_MASK: u8 = 0x0f;
+
+/// Where a clearance's `flags` byte keeps the memory cost of the challenge
+/// it was issued for (see [`crate::MAX_COST`], which fits in four bits).
+pub const COST_SHIFT: u8 = 4;
 
 /// Length of a sealed clearance token, in bytes.
 pub const CLEARANCE_LEN: usize = CLEARANCE_BODY + MAC_LEN;
@@ -158,7 +168,7 @@ pub struct Clearance {
     pub expires_at: u64,
     /// Difficulty of the challenge that was solved.
     pub difficulty: u8,
-    /// `FLAG_*` bits.
+    /// `FLAG_*` bits, and the memory cost above [`COST_SHIFT`].
     pub flags: u8,
     /// The nonce of the challenge this clearance was issued for.
     pub id: [u8; CLEARANCE_ID_LEN],

@@ -32,7 +32,7 @@ The cookie is bound to the site, the client's network prefix (/24 for IPv4,
 Challenges and cookies are self-contained and signed, so any number of
 nginx nodes sharing a secret work together.
 
-Optionally (`coleice_zone`), each node also keeps a small ledger per
+Each node also keeps a small ledger (`coleice_zone`) per
 clearance, so a cookie can be **metered**: it buys a number of pages
 (`coleice_budget`), and pages that are never rendered spend it
 (`coleice_beacon`). See [Metering](#metering).
@@ -45,11 +45,26 @@ endpoint) or lets them through.
 
 ```sh
 sudo mkdir -p /usr/share/keyrings
-curl -fsSL https://mig5.net/static/mig5.asc | sudo gpg --dearmor -o /usr/share/keyrings/mig5.gpg
+curl -fsSL https://mig5.net/static/mig5.asc -o /tmp/mig5.asc
+gpg --show-keys --with-fingerprint /tmp/mig5.asc   # must show the fingerprint below
+sudo gpg --dearmor -o /usr/share/keyrings/mig5.gpg /tmp/mig5.asc
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/mig5.gpg] https://apt.mig5.net $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/mig5.list
 sudo apt update
 sudo apt install libnginx-mod-http-coleice
 ```
+
+Upgrading `libnginx-mod-http-coleice` restarts nginx (a binary upgrade where
+possible): a reload cannot replace a module nginx has already loaded. If you
+install a new build by hand, restart nginx too.
+
+The repository signing key's fingerprint is
+
+```
+54A9 1143 AE0A B4F7 743B  01FE 888E D1B4 23A3 BC99
+```
+
+(Miguel Jacq <mig@mig5.net>, RSA 4096, valid until 2029-03-09; also on
+keys.openpgp.org). Do not install the key if `gpg` shows anything else.
 
 The package loads the module and creates a random secret in
 `/etc/coleice/secret`. Then, in the `http` block:
@@ -77,26 +92,29 @@ variable difficulty and logging.
 | `coleice on \| off` | http, server, location | `off` | Require clearance here. |
 | `coleice_secret_file path` | http | none | Signing secret, at least 32 bytes (surrounding whitespace ignored). Repeat to rotate: the first file signs, all verify. Required. |
 | `coleice_difficulty value` | http, server, location | `6` | Leading zero bits, 0 to 32. May contain variables. Each extra bit doubles the work. |
-| `coleice_memory size \| off` | http, server, location | `2m` | Memory each attempt must fill (128k to 32m, rounded down to a power of two). `off` uses plain SHA-256 attempts; then use a difficulty around 16. |
+| `coleice_memory size \| off` | http, server, location | `2m` | Memory each attempt must fill (128k to 4m, rounded down to a power of two). `off` uses plain SHA-256 attempts; then use a difficulty around 16. |
 | `coleice_bypass value ...` | http, server, location | none | Skip the check if any value is non-empty and not `0`, like `proxy_cache_bypass`. |
 | `coleice_status code` | http, server, location | `403` | Status of the challenge page. |
 | `coleice_template path` | http, server, location | built in | HTML template for the challenge page. See below. |
-| `coleice_ttl time` | http, server | `1h` | Clearance cookie lifetime. |
-| `coleice_cookie_name name` | http, server | `coleice_clearance` | Clearance cookie name. |
+| `coleice_ttl time` | http, server | `1h` | Clearance cookie lifetime, at most `365d`. A location also refuses clearances older than its own `coleice_ttl`, whichever server issued them. |
+| `coleice_cookie_name name` | http, server | `coleice_clearance` | Clearance cookie name. A `__Host-` or `__Secure-` name needs `coleice_cookie_secure on`. On HTTPS sites, a `__Host-` name (e.g. `__Host-coleice`) is recommended: browsers then refuse same-name cookies set by other hosts of the domain. |
+| `coleice_cookie_secure on \| off \| auto` | http, server | `auto` | Mark the cookie `Secure`: `auto` does when nginx itself terminates TLS. Use `on` behind a TLS-terminating proxy. |
 | `coleice_bind_prefix v4 v6` | http, server | `24 64` | How much of the client address the cookie is bound to. `0` ignores the address. |
 | `coleice_path /prefix/` | http, server | `/_coleice/` | Where the module serves its verify endpoint, render beacon and static files. |
-| `coleice_probes monitor \| enforce` | http, server | `monitor` | What a wrong layout probe answer does: `monitor` issues the cookie and records the mismatch in it (`$coleice_probe`); `enforce` refuses it. |
+| `coleice_probes monitor \| enforce` | http, server | `monitor` | What a wrong layout probe answer does: `monitor` issues the cookie and records the mismatch in it (`$coleice_probe`); `enforce` refuses it, and refuses cookies with a mismatch issued elsewhere. |
+| `coleice_verify_limit n \| off` | http, server | `20` | Verifications per client address (IPv4, or IPv6 /64) and minute that cost the server a proof-of-work check without a fresh solution: wrong solutions, and right ones posted again. Beyond it, verify answers 429 without doing any work. A fresh right solution is not counted, so visitors sharing an address are not held back (unless one of them keeps sending wrong ones, or the ledger zone is too small for the traffic). Uses the ledger zone. |
+| `coleice_verify_origin on \| off` | http, server | `on` | Refuse verify posts a browser marks as coming from another site (`Sec-Fetch-Site`, or else an `Origin` that is not the request's `Host`), unheard and uncounted. Turn off only behind a proxy that rewrites `Host` on plain HTTP. |
 | `coleice_reputation path [refresh=time]` | http | none | The database built by `coleice-reputation`, re-read when replaced (checked every 60s by default). |
-| `coleice_zone name:size` | http | none | Shared memory for the metering ledger, e.g. `coleice:10m` (about 70,000 clearances). |
-| `coleice_budget n` | http, server, location | `0` (off) | HTML pages one clearance buys before a new challenge. Needs `coleice_zone`. |
-| `coleice_beacon on \| off` | http, server, location | `off` | Add the render beacon to pages and spend clearances that don't fetch it. Needs `coleice_zone`. |
+| `coleice_zone name:size` | http | `coleice:1m` | Shared memory for the ledger: metering, and the verify limit's counters. 1 MiB holds about 7,000 entries; size it for your traffic when metering, e.g. `coleice:10m` (nginx warns when metering uses the default, and logs when the zone is too full for the verify limit). |
+| `coleice_budget n` | http, server, location | `0` (off) | HTML pages one clearance buys before a new challenge. |
+| `coleice_beacon on \| off` | http, server, location | `off` | Add the render beacon to pages and spend clearances that don't fetch it. |
 | `coleice_beacon_slack n` | http, server, location | `4` | Pages a clearance may take without a beacon fetch before it is spent. |
 
 Variables:
 
 | Variable | |
 |---|---|
-| `$coleice_result` | What the module did: `pass`, `bypass`, `challenge`, `exhausted` (challenged because the clearance was spent), `deny`, `verified`, `retry` (a genuine solution from a client whose network or browser changed mid-way), `invalid`, `asset` or `beacon`. Empty for requests the module did not handle. |
+| `$coleice_result` | What the module did: `pass`, `bypass`, `challenge`, `exhausted` (challenged, or refused, because the clearance was spent), `deny`, `verified`, `retry` (a genuine challenge, stale or from a client whose network or browser changed mid-way), `invalid`, `limited` (verify refused by `coleice_verify_limit`), `asset` or `beacon`. Empty for requests the module did not handle. |
 | `$coleice_probe` | `ok` or `mismatch`: how the client's browser answered the layout probes. Set on verified and cleared requests. |
 | `$coleice_tls` | `consistent`, `mismatch`, `other` (the User-Agent is not a mainstream browser) or `none` (no TLS). See below. |
 | `$coleice_clearance_id` | A stable id for the clearance a request carries, e.g. as a `limit_req` key. |
@@ -116,18 +134,42 @@ less.
   after `rewrite`, `return` and `set` in the same location, and before
   `allow`/`deny`, `auth_basic` and `auth_request`. A location that answers
   with `return` is never protected. An internal redirect (`try_files`
-  fallback, `error_page`) into a protected location is checked there.
+  fallback, `error_page`) into a protected location is checked there; out
+  of one, the page is still metered under the protected location's
+  settings. Subrequests (SSI `include virtual`, `add_before_body`, njs) are
+  not checked: do not point them from an open location at a protected one.
+  Errors nginx raises before the check (400 for a malformed request, 413
+  for `client_max_body_size`, 414, 501 for an unsupported
+  `Transfer-Encoding`) follow `error_page` as usual: do not point an
+  `error_page` for them (failover lists like `error_page 500 501 502 503
+  504 = @backup` included) at an open location serving protected content.
+  A `post_action` in a protected location also runs for refused requests.
+- **Each location's own policy.** A clearance passes a location only if it
+  was earned for a challenge at least as hard (difficulty and memory) as
+  the location asks for, is younger than its `coleice_ttl`, and, with
+  `coleice_probes enforce`, had the right probe answer. Every server in an
+  http block shares the secret, so this keeps a lax server from issuing
+  cookies for a strict one. A visitor moving to a harder location solves
+  once more there.
+- **The endpoints** under `coleice_path` are served only by servers with at
+  least one `coleice on` location. They run before `limit_req`,
+  `limit_conn`, `allow`/`deny` and server-level `return`, so those cannot
+  limit them; `coleice_verify_limit` does.
 - **Real client addresses.** Behind a load balancer, configure
   `set_real_ip_from` and `real_ip_header` at http or server level, so the
-  address is known before the module needs it.
-- **Behind a TLS-terminating proxy** the module cannot see TLS, so the
-  cookie is not marked `Secure`. Redirects are relative, so the scheme and
-  port stay right.
+  address is known before the module needs it. In a location, realip would
+  run after the gate.
+- **Behind a TLS-terminating proxy** the module cannot see TLS: set
+  `coleice_cookie_secure on` so the cookie is still marked `Secure` (and a
+  `__Host-` cookie name can be used). Redirects are relative, so the scheme
+  and port stay right.
 - **Machine clients** (APIs, feeds, webhooks, monitoring) cannot run the
   challenge. Leave those locations unprotected or use `coleice_bypass`.
 - **Methods other than GET and HEAD** without a cookie get 403, since a
-  form submission cannot be replayed after the challenge. Keep `coleice_ttl`
-  comfortably longer than a visit.
+  form submission cannot be replayed after the challenge. The module sends
+  this 403 itself, and an `error_page` never passes on a request it
+  refused or challenged. Keep `coleice_ttl` comfortably longer than a
+  visit.
 - **Caches.** The challenge page is sent with `Cache-Control: no-store`.
   If a caching proxy sits in front of nginx, make sure it varies on the
   clearance cookie or does not cache protected locations.
@@ -147,12 +189,14 @@ User-Agent claims to be. Chromium-based browsers and Safari always put
 GREASE values in their cipher list and every current browser negotiates
 TLS 1.3; HTTP libraries borrowing a browser's User-Agent (requests, urllib,
 Go, curl) do neither. It reads nginx's `$ssl_ciphers` and `$ssl_protocol`, so
-it needs nginx to terminate TLS.
+it needs nginx to terminate TLS, with TLS 1.3 enabled (nginx's default) and
+built against OpenSSL: a browser that can only negotiate TLS 1.2 with your
+server reads as `mismatch`.
 
 ```nginx
 map $coleice_tls $coleice_cost {
-    mismatch  24;     # claims to be Chrome, isn't
-    default   16;
+    mismatch  9;      # claims to be a browser, isn't: 8 times the work
+    default   6;
 }
 ```
 
@@ -176,9 +220,9 @@ and in nginx's `http` block:
 coleice_reputation /var/lib/coleice/reputation.db;
 
 map $coleice_score $coleice_cost {
-    default  6;
-    ~^[3-9]  7;       # 30 to 99: cloud, hosting, Tor
-    100      9;       # Spamhaus DROP and more
+    default                6;
+    ~^(8[0-9]|9[0-9]|100)$ 9;   # 80 and up: Spamhaus DROP
+    ~^[3-7][0-9]$          7;   # 30 to 79: cloud, hosting, Tor
 }
 ```
 
@@ -188,7 +232,14 @@ DigitalOcean and Linode ranges, a short list of hosting networks, the Tor
 exit list (CC0), Spamhaus DROP, and the crawler ranges published by Google,
 Bing, Apple, DuckDuckGo, OpenAI, Anthropic, Perplexity and Common Crawl.
 Add your own with `file://` lines. A feed that fails to download keeps its
-previous copy.
+previous copy (with a warning; the database's age, which nginx reports after
+7 days, is that of its oldest feed data). Downloads must stay on HTTPS
+through every redirect, and a feed larger than 256 MiB, downloaded or
+decompressed, is refused (`COLEICE_MAX_FEED_BYTES`). `search` and `ai`
+ranges may not cover a block wider than a /16 (IPv4) or /32 (IPv6), however
+they are written, nor one feed more than 262,144 IPv4 addresses or four IPv6
+/32s; such ranges lose the crawler flag. The real lists are far smaller, and
+a broad one would let a whole network through a `coleice_bypass`.
 
 Each node fetches the feeds itself, every 6 hours with a random delay of up
 to 30 minutes. Each feed is fetched at most once an hour however often the
@@ -205,7 +256,10 @@ it cannot change its configuration, and the web server can read the
 database but not write it. That matters because the database decides who
 counts as a verified crawler: if `www-data` could write it, a compromised web
 application could mark its own address as a search engine. Run by hand as
-root, the updater drops to `coleice` before downloading anything.
+root, the updater drops to `coleice` (in a new session, with a clean
+environment) before reading anything in its state directory.
+`COLEICE_ALLOW_ROOT=1` lets it run as root only where no `coleice` user
+exists.
 
 Reputation only adds weight. Cloud and hosting networks also carry VPN
 users and company gateways; use it to raise difficulty, not to block.
@@ -215,7 +269,7 @@ you can treat them differently, for example letting `search` through with
 
 ## Metering
 
-With `coleice_zone`, every node keeps a small ledger per clearance: how many
+Every node keeps a small ledger per clearance: how many
 HTML pages it has received and how many render beacons it has fetched.
 
 - **`coleice_budget n`**: after *n* pages the clearance is spent and the
@@ -231,8 +285,12 @@ HTML pages it has received and how many render beacons it has fetched.
   the cookie to a fast HTTP client. (In browser developer tools the beacon
   may show as a preload that was not used.)
 
-Pages are counted by what nginx sends (`Content-Type: text/html`, status
-200), not by anything the client says. A clearance's id is the nonce of the
+Pages are counted by what nginx sends (`Content-Type: text/html` or
+`application/xhtml+xml`, status 200, or 206 for a `Range` request, including
+multi-range answers), not by anything the client says. Requests sent in
+parallel under one clearance are all admitted before the first is counted;
+once the clearance is spent, those still in flight are refused with 403
+instead of being served. A clearance's id is the nonce of the
 challenge it came from, so posting the same solution again yields the same
 id and cannot buy a fresh budget. Ledgers are per node; behind a load
 balancer, use sticky sessions or accept that budgets are per node.
@@ -280,7 +338,8 @@ scripting is off.
 ## Security model
 
 - **Only symmetric cryptography.** Challenges and cookies carry an
-  HMAC-SHA-256 tag under keys derived from a secret of at least 256 bits.
+  HMAC-SHA-256 tag under keys derived from the secret (at least 32 bytes;
+  the package creates 48 random bytes).
   Bindings are full SHA-256 hashes. Nothing depends on factoring or discrete
   logarithms, so there is nothing for a quantum computer to break: Grover's
   algorithm at best halves the effective strength, leaving 128 bits.
@@ -303,8 +362,12 @@ What it does:
   DOM emulators fail.
 - Clients that borrow a browser's User-Agent over a non-browser TLS stack
   are flagged (`$coleice_tls`).
-- A solved cookie works for one site, one network and one browser, and with
-  metering, for a limited number of pages that actually get rendered.
+- A solved cookie works for one site, one network and one browser, for
+  locations that ask no more than it was earned with, and with metering,
+  for a limited number of pages that actually get rendered.
+
+See [SECURITY.md](SECURITY.md) for the threat model, trust boundaries and
+accepted risks, and how to report a vulnerability.
 
 What it does not do: tell a real browser driven by automation (headless
 Chrome, AI browser agents) from a person. Nothing that is invisible to

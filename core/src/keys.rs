@@ -55,6 +55,18 @@ struct Derived {
     probe: [u8; 32],
 }
 
+impl Drop for Derived {
+    /// Best-effort wiping of key material when a configuration is unloaded
+    /// (no `unsafe` here, so no volatile writes; the fence keeps the stores
+    /// from being reordered past the deallocation).
+    fn drop(&mut self) {
+        self.challenge.fill(0);
+        self.clearance.fill(0);
+        self.probe.fill(0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 impl Derived {
     fn get(&self, purpose: Purpose) -> &[u8; 32] {
         match purpose {
@@ -68,7 +80,10 @@ impl Derived {
 /// The configured secrets, newest (signing) first.
 #[derive(Default)]
 pub struct KeySet {
-    keys: Vec<Derived>,
+    // Boxed, so that growing the vector moves pointers, not key material
+    // (a move leaves the old copy behind in freed memory, unwiped).
+    #[allow(clippy::vec_box)]
+    keys: Vec<Box<Derived>>,
 }
 
 fn mac(key: &[u8]) -> HmacSha256 {
@@ -114,11 +129,11 @@ impl KeySet {
         if secret.len() < MIN_SECRET_LEN {
             return Err(KeyError::TooShort);
         }
-        self.keys.push(Derived {
+        self.keys.push(Box::new(Derived {
             challenge: hmac(secret, Purpose::Challenge.label()),
             clearance: hmac(secret, Purpose::Clearance.label()),
             probe: hmac(secret, Purpose::Probe.label()),
-        });
+        }));
         Ok(())
     }
 

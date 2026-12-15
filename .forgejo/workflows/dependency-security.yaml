@@ -1,0 +1,180 @@
+# Forgejo setup required:
+#   Actions variable: SECURITY_BOT_USERNAME
+#   Actions secret:   SECURITY_BOT_TOKEN (PAT with write:repository; give the bot
+#                     account access to this repository only)
+# A PAT is intentional: pushes made with Forgejo's automatic workflow token do not trigger CI.
+#
+# `scan` runs the third-party tools (Syft, Grype, rustup, Cargo) with no
+# secrets and only proposes a new Cargo.lock as a job output. `publish`
+# runs in a fresh container where nothing but Git runs, validates that
+# proposal as untrusted data (crates.io packages with checksums only) and
+# pushes it with the token. `notify` reports failures from a fresh
+# container. Images, actions and tools are pinned.
+
+name: Dependency security
+
+on:
+  schedule:
+    - cron: '47 1 * * *'
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    outputs:
+      payload: ${{ steps.scan.outputs.payload }}
+      remaining: ${{ steps.scan.outputs.remaining }}
+
+    env:
+      RUST_TOOLCHAIN: "1.88.0"
+      SYFT_VERSION: "1.52.0"
+      GRYPE_VERSION: "0.119.0"
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git gzip nodejs python3 rustup tar
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Trust workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install Rust toolchain
+        run: |
+          set -eux
+          rustup set profile minimal
+          # Cargo >= 1.84 honours .cargo/config.toml's
+          # resolver.incompatible-rust-versions = "fallback", so `cargo update`
+          # prefers fixed versions that still build with the MSRV (rust-version 1.63).
+          rustup toolchain install "$RUST_TOOLCHAIN"
+          rustup default "$RUST_TOOLCHAIN"
+          cargo --version
+
+      - name: Install Syft and Grype
+        run: |
+          set -eu
+
+          case "$(uname -m)" in
+            x86_64) ARCH=amd64 ;;
+            aarch64|arm64) ARCH=arm64 ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+
+          # SHA-256 of the release archives, recorded here when the versions
+          # above were chosen (from each release's checksums.txt). Update both
+          # together.
+          sha256_of() {
+            case "$1" in
+              syft_1.52.0_linux_amd64.tar.gz)   echo caeedb81fb0491615f1ebd1761e4145d41ee86dd2cc7bf80669f9f5ad9d6133d ;;
+              syft_1.52.0_linux_arm64.tar.gz)   echo c46d5e4c28e12aa4c5becfaa343ef1c7f89045b6b895f2c21d471c62db09c706 ;;
+              grype_0.119.0_linux_amd64.tar.gz) echo 3fa2dc4b924621ab65404cf08d0b8438d896d80ab949c9d5a4ca283c36004c9b ;;
+              grype_0.119.0_linux_arm64.tar.gz) echo 29f0ec7c549ddb0e2b6a0ca714851f7399438afc399b80c12808e065edc9a8f8 ;;
+              *) echo "no recorded checksum for $1" >&2; return 1 ;;
+            esac
+          }
+
+          install_anchore_tool() {
+            tool="$1"
+            version="$2"
+            tmpdir="$(mktemp -d)"
+            archive="${tool}_${version}_linux_${ARCH}.tar.gz"
+            sum="$(sha256_of "$archive")"
+            curl -fsSL --proto =https --proto-redir =https \
+              "https://github.com/anchore/${tool}/releases/download/v${version}/${archive}" -o "${tmpdir}/${archive}"
+            (cd "$tmpdir" && echo "${sum}  ${archive}" | sha256sum -c -)
+            tar -xzf "${tmpdir}/${archive}" -C /usr/local/bin "$tool"
+            rm -rf "$tmpdir"
+          }
+
+          install_anchore_tool syft "$SYFT_VERSION"
+          install_anchore_tool grype "$GRYPE_VERSION"
+          syft --version
+          grype --version
+
+      - name: Scan and propose a Cargo.lock update
+        id: scan
+        run: |
+          python3 .forgejo/scripts/grype_cargo_remediate.py
+
+  publish:
+    needs: scan
+    if: ${{ needs.scan.outputs.payload != '' }}
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git nodejs python3
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate and publish
+        env:
+          PAYLOAD: ${{ needs.scan.outputs.payload }}
+          REMAINING: ${{ needs.scan.outputs.remaining }}
+          BASE_BRANCH: main
+          SECURITY_BOT_USERNAME: ${{ vars.SECURITY_BOT_USERNAME }}
+          SECURITY_BOT_TOKEN: ${{ secrets.SECURITY_BOT_TOKEN }}
+          CI_FORGEJO_API_URL: ${{ forgejo.api_url }}
+          CI_FORGEJO_SERVER_URL: ${{ forgejo.server_url }}
+          CI_FORGEJO_REPOSITORY: ${{ forgejo.repository }}
+        run: |
+          printf '%s' "$PAYLOAD" | python3 .forgejo/scripts/publish_branch.py \
+            --branch security/grype-dependency-fixes \
+            --title "security: remediate dependency vulnerabilities" \
+            --allow Cargo.lock
+          case "${REMAINING:-0}" in
+            0) ;;
+            *[!0-9]*) echo "the scan reported an invalid count" >&2; exit 1 ;;
+            *) echo "$REMAINING fixable finding(s) remain after the proposed update." >&2; exit 1 ;;
+          esac
+
+  # Its own job, in a fresh container: the webhook URL never reaches a job
+  # that ran third-party tools.
+  notify:
+    needs: [scan, publish]
+    if: ${{ failure() }}
+    runs-on: docker
+
+    container:
+      image: docker.io/library/debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+    steps:
+      - name: Install curl
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl
+
+      - name: Notify
+        env:
+          WEBHOOK_URL: ${{ secrets.NODERED_WEBHOOK_URL }}
+          REPOSITORY: ${{ forgejo.repository }}
+          RUN_NUMBER: ${{ forgejo.run_number }}
+          SERVER_URL: ${{ forgejo.server_url }}
+        run: |
+          curl -X POST \
+               -H "Content-Type: application/json" \
+               -d "{\"repository\":\"$REPOSITORY\",\"run_number\":\"$RUN_NUMBER\",\"status\":\"failure\",\"url\":\"$SERVER_URL/$REPOSITORY/actions/runs/$RUN_NUMBER\"}" \
+               "$WEBHOOK_URL"

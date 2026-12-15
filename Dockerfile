@@ -1,5 +1,7 @@
-# syntax=docker/dockerfile:1.7
-ARG BASE_IMAGE=debian:13
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# Images are pinned by digest so a rebuild uses reviewed inputs; the
+# image-digests workflow (.forgejo/) proposes updates.
+ARG BASE_IMAGE=debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 FROM ${BASE_IMAGE} AS build
 
 ARG DEBIAN_FRONTEND=noninteractive

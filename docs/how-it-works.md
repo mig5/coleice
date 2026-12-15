@@ -36,7 +36,9 @@ At the bottom of the page is a reference code. If someone ever writes to
 you saying they were stuck, that code matches a line in your nginx logs.
 
 If JavaScript is turned off, the page says so and asks them to turn it on.
-If cookies are off, it says that instead. It never loops forever.
+If cookies are off, it says that instead. If the site keeps not seeing its
+pass (say, a privacy extension strips the cookie), it stops after five tries
+in a minute and says so; it never loops forever.
 
 ## What happens behind the scenes
 
@@ -167,13 +169,16 @@ design means that buys them very little.
 
 ## Privacy
 
-- The only cookie is the pass. It holds no personal information in readable
-  form: the network, browser and site it is bound to are stored as a one-way
-  hash, alongside its expiry time and signature.
+- The only cookie is the pass. It holds the network, browser and site it is
+  bound to as a hash (not in readable form, though someone holding the cookie
+  and knowing the browser could work out the network by trying them all),
+  alongside its expiry time and signature.
 - Nothing is sent to third parties. All checks happen in your nginx.
 - With the page budget turned on, nginx keeps a small in-memory counter per
-  pass (a random identifier and two numbers), not per IP address. It
-  disappears when the pass expires or nginx restarts.
+  pass (a random identifier and two numbers). To limit wasted verification
+  work, it also keeps, for a minute, a counter per IP address (or IPv6 /64)
+  that sends wrong solutions, under a hash of the address. All of it
+  disappears when it expires or nginx restarts.
 - Reputation lookups happen locally. The only outside connections are the
   downloads of the public lists, and only once you turn the timer on.
 - The page loads nothing from anywhere but your own site: no fonts, no

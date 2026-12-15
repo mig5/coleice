@@ -102,6 +102,15 @@ pub fn escape_into(out: &mut Vec<u8>, s: &[u8]) {
             b'>' => out.extend_from_slice(b"&gt;"),
             b'"' => out.extend_from_slice(b"&quot;"),
             b'\'' => out.extend_from_slice(b"&#39;"),
+            // Harmless in text, and keeps a value placed in an unquoted
+            // attribute by a custom template from starting another one.
+            b'`' => out.extend_from_slice(b"&#96;"),
+            b'=' => out.extend_from_slice(b"&#61;"),
+            b' ' => out.extend_from_slice(b"&#32;"),
+            b'\t' => out.extend_from_slice(b"&#9;"),
+            b'\n' => out.extend_from_slice(b"&#10;"),
+            b'\x0c' => out.extend_from_slice(b"&#12;"),
+            b'\r' => out.extend_from_slice(b"&#13;"),
             _ => out.push(b),
         }
     }
@@ -208,9 +217,9 @@ mod tests {
     #[test]
     fn escapes_values() {
         let mut p = page(Some(b"{{host}}|{{request_id}}|{{coleice}}"));
-        p.host = b"<script>\"'&";
+        p.host = b"<script>\"'&`= \t";
         let html = String::from_utf8(render(&p).unwrap()).unwrap();
-        assert!(html.starts_with("&lt;script&gt;&quot;&#39;&amp;|abc123|<form"));
+        assert!(html.starts_with("&lt;script&gt;&quot;&#39;&amp;&#96;&#61;&#32;&#9;|abc123|<form"));
     }
 
     #[test]

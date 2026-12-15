@@ -111,7 +111,7 @@ mod tests {
         let n = solve(&p, 4, 10);
         assert!(check(&p, n, 4, 10));
         assert!(!check(&p, n, 4, 9), "invalid cost");
-        assert!(!check(&p, n, 4, 19), "invalid cost");
+        assert!(!check(&p, n, 4, MAX_COST + 1), "invalid cost");
     }
 
     #[test]
@@ -137,4 +137,11 @@ mod tests {
     }
 
     pub(crate) const KNOWN_VECTOR_NONCE: u64 = 6361;
+
+    #[test]
+    fn every_valid_cost_is_verifiable() {
+        for c in MIN_COST..=MAX_COST {
+            assert!(attempt(&[0u8; 32], 0, c).is_some(), "cost {c}");
+        }
+    }
 }
