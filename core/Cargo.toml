@@ -1,6 +1,6 @@
 [package]
 name = "coleice"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 # Debian 12 ships rustc 1.63; every supported distro must build with its own toolchain.
 rust-version = "1.63"

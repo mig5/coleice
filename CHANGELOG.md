@@ -3,6 +3,10 @@
 Release notes for Coleice. `scripts/release.sh` adds a section here for each
 release, and the notes are copied into every package's Debian changelog.
 
+## 0.1.2 (2026-12-16)
+
+- Many rounds of hardening, add CI workflows
+
 ## Unreleased
 
 Security fixes, from audits of 0.1.1 (see SECURITY.md):
