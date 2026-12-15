@@ -369,8 +369,7 @@ Each build runs the Rust tests, nginx's module load test, the end-to-end
 tests, lintian and autopkgtest.
 
 Supported: Debian 12 (bookworm), Debian 13 (trixie), Ubuntu 24.04 (noble)
-and Ubuntu 26.04 (resolute). Ubuntu 22.04 (jammy) ships nginx 1.18 without
-`nginx-dev`, which third-party modules build against, so it is not built.
+and Ubuntu 26.04 (resolute).
 
 The module only loads into the exact nginx ABI it was built for, and the
 package depends on it (`nginx-abi-*`). When a distribution updates nginx to
@@ -386,32 +385,6 @@ config             nginx module build script
 debian/            packaging templates (rendered by scripts/render-debian-files.sh)
 tests/             end-to-end, browser and solver tests
 ```
-
-## Roadmap
-
-- **Reputation as a score.** An updater (systemd timer) that compiles
-  public, freely redistributable data (IP to ASN from iptoasn.com, cloud
-  provider ranges, verified crawler lists, Tor exits, Spamhaus DROP) into a
-  memory-mapped file, exposed as `$coleice_asn`, `$coleice_flags` and
-  `$coleice_score`. Reputation raises difficulty; it never decides on its
-  own.
-- **Browser signals.** Consistency checks between the User-Agent, client
-  hints, TLS parameters and what the page's script observes, folded into
-  the proof-of-work so they cannot be skipped.
-- **CrowdSec.** Read decisions from a CrowdSec LAPI into the reputation
-  file and report failed challenges back.
-- **Shared observations** between trusted nodes, with explicit peers and
-  agreement thresholds, raising difficulty only.
-- **Web Bot Auth**: verify signed agent requests (RFC 9421) so declared
-  agents can be recognised and given their own policy.
-- **Device Bound Session Credentials**: bind clearances to a key the
-  browser keeps in hardware (Chrome on Windows today), so a cookie copied
-  elsewhere expires within minutes.
-- **Crowd-learned probes**: layout tasks complex enough that the expected
-  answer is learned from real browsers instead of computed, so not even
-  Coleice's own source code can answer them.
-- **Privacy Pass** (experimental): let Apple devices with Private Access
-  Tokens skip the challenge.
 
 ## Licence
 
